@@ -295,7 +295,8 @@ def test_drawing_body():
           and kp5["canvas_width"] == 600 and kp5["canvas_height"] == 800)
 
     c6, kp6, found6 = pose.render(an, p_for(model="Body only (RTMPose-x)", detect_body=False))
-    check("detect_body off: nothing drawn, empty list", c6.max() == 0 and kp6["people"][0]["pose_keypoints_2d"] == [])
+    check("detect_body off: nothing drawn, 18 x (0, 0, 0)",
+          c6.max() == 0 and kp6["people"][0]["pose_keypoints_2d"] == [0.0] * 54)
     empty = {"kind": "body", "model": "x", "hw": (400, 300), "max_people": 10, "people": [], "whole": None}
     c7, kp7, found7 = pose.render(empty, p_for())
     check("nobody: black frame, empty people", c7.max() == 0 and kp7["people"] == [] and not found7)
@@ -327,14 +328,34 @@ def test_drawing_wholebody():
     check("JSON: face 69 is the right eye", p0["face_keypoints_2d"][68 * 3:68 * 3 + 2] == [140.0, 50.0])
     check("JSON: left hand is COCO-WholeBody 91-111", p0["hand_left_keypoints_2d"][:2] == [240.0, 240.0])
     c2, kp2, _ = pose.render(an, p_for(model="DWPose-L", detect_hands=False, detect_face=False))
-    check("hands/face off: not drawn, empty lists",
+    check("hands/face off: not drawn, fixed-length zeros (21 / 21 / 70 x 3)",
           tuple(c2[tip[1], tip[0]]) == (0, 0, 0) and tuple(c2[f[1], f[0]]) == (0, 0, 0)
-          and kp2["people"][0]["hand_left_keypoints_2d"] == [] and kp2["people"][0]["face_keypoints_2d"] == [])
+          and kp2["people"][0]["hand_left_keypoints_2d"] == [0.0] * 63
+          and kp2["people"][0]["hand_right_keypoints_2d"] == [0.0] * 63
+          and kp2["people"][0]["face_keypoints_2d"] == [0.0] * 210)
     body = figure("body")
     _, kp3, _ = pose.render(body, p_for(model="Body only (RTMPose-x)", detect_hands=True, detect_face=True))
     p3 = kp3["people"][0]
-    check("body-only model: no hands or face whatever the toggles",
-          p3["face_keypoints_2d"] == [] and p3["hand_right_keypoints_2d"] == [] and "foot_keypoints_2d" not in p3)
+    check("body-only model: hands and face are zeros whatever the toggles, no feet",
+          p3["face_keypoints_2d"] == [0.0] * 210 and p3["hand_right_keypoints_2d"] == [0.0] * 63
+          and p3["hand_left_keypoints_2d"] == [0.0] * 63 and len(p3["pose_keypoints_2d"]) == 54
+          and "foot_keypoints_2d" not in p3)
+    # Every part reshapes to (n, 3) the way core's SDPose Draw Keypoints does,
+    # whatever is switched off.
+    shapes_ok = True
+    for model, an_ in (("DWPose-L", figure("wholebody")), ("Body only (RTMPose-x)", figure("body"))):
+        for off in ({}, {"detect_body": False}, {"detect_hands": False}, {"detect_face": False},
+                    {"detect_body": False, "detect_hands": False, "detect_face": False}):
+            _, kpx, _ = pose.render(an_, p_for(model=model, **off))
+            per = kpx["people"][0]
+            try:
+                for key, n in (("pose_keypoints_2d", 18), ("face_keypoints_2d", 70),
+                               ("hand_left_keypoints_2d", 21), ("hand_right_keypoints_2d", 21)):
+                    np.array(per[key], np.float32).reshape(n, 3)
+            except ValueError:
+                shapes_ok = False
+                print(f"      {model} {off}: {key} has {len(per[key])} values")
+    check("every part reshapes to (n, 3) for every model / toggle combination", shapes_ok)
     check("JSON keys", set(kp) == {"people", "canvas_width", "canvas_height"})
     hi = figure("wholebody", score=5.0)
     _, kp4, _ = pose.render(hi, p_for(model="RTMW-l*"))

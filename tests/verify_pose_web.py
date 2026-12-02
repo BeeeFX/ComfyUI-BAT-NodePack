@@ -175,8 +175,8 @@ def test_migrations():
     canvas, kp, _ = pose.render(vp.figure("wholebody"), p, pose.output_hw(p, 400, 300))
     person = kp["people"][0]
     check("migrated node: processing size, hands/face off, xinsr-thick sticks",
-          canvas.shape[:2] == (400, 300) and person["hand_left_keypoints_2d"] == []
-          and person["face_keypoints_2d"] == [] and len(person["pose_keypoints_2d"]) == 54
+          canvas.shape[:2] == (400, 300) and person["hand_left_keypoints_2d"] == [0.0] * 63
+          and person["face_keypoints_2d"] == [0.0] * 210 and len(person["pose_keypoints_2d"]) == 54
           and p["line_scale"] == 2.0)
 
 

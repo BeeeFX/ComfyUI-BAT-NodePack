@@ -219,6 +219,11 @@ def _flat(pts, sc, conf):
     return out
 
 
+def _zeros(n):
+    """n missing points: [0.0, 0.0, 0.0] * n."""
+    return [0.0] * (3 * n)
+
+
 def parts_for(kind, p):
     """Which parts this model draws with these toggles."""
     if kind == "animal":
@@ -271,9 +276,13 @@ def render(analysis, p, out_hw=None):
         pts, sc = s["kpts"] * k, s["scores"]
         b_pts, b_sc = body18(pts[:17], sc[:17])
         bodies.append((pts, sc, b_pts, b_sc))
-        person = {"pose_keypoints_2d": _flat(b_pts, b_sc, conf) if parts["body"] else [],
-                  "face_keypoints_2d": [], "hand_left_keypoints_2d": [],
-                  "hand_right_keypoints_2d": []}
+        # A part that is off (or that the model can't give) is all zeros at
+        # its full length: confidence 0 already means "missing" in this
+        # format, and consumers (core's SDPose Draw Keypoints among them)
+        # reshape these lists to (n, 3) without a guard.
+        person = {"pose_keypoints_2d": _flat(b_pts, b_sc, conf) if parts["body"] else _zeros(18),
+                  "face_keypoints_2d": _zeros(70), "hand_left_keypoints_2d": _zeros(21),
+                  "hand_right_keypoints_2d": _zeros(21)}
         if kind == "wholebody":
             if parts["body"]:
                 person["foot_keypoints_2d"] = _flat(pts[WB_FEET], sc[WB_FEET], conf)
