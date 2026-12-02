@@ -327,12 +327,24 @@ def test_filters_listed():
              "xdog_style", "xdog_sigma", "xdog_k", "xdog_sharpen", "xdog_threshold", "xdog_softness",
              "xdog_scribble_threshold", "standard_sigma", "standard_threshold", "teed_safe_steps",
              "hed_safe", "lineart_coarse", "mlsd_score", "mlsd_distance", "mlsd_line_width",
-             "auto_download", "preview_frame"]
+             "auto_download", "preview_frame", "match_input_size", "output_resolution"]
     names = list(spec)
     check("widget order is the saved-workflow contract", names[:len(order)] == order, str(names))
 
 
+def test_output_hw():
+    """match_input_size / output_resolution / legacy output_size → output size."""
+    oh = lines.output_hw
+    check("default: the input's size", oh({"match_input_size": True, "output_size": "input"}, 300, 420) == (300, 420))
+    check("toggle off, 0: processing size", oh({"match_input_size": False, "output_resolution": 0, "output_size": "input"}, 300, 420) is None)
+    check("toggle off, 600: short side 600", oh({"match_input_size": False, "output_resolution": 600, "output_size": "input"}, 300, 420) == (600, 840))
+    check("legacy output_size=processing wins (old API prompts)", oh({"match_input_size": True, "output_size": "processing"}, 300, 420) is None)
+    d = lines._defaults()
+    check("new nodes match the input size", d["match_input_size"] is True and d["output_resolution"] == 0)
+
+
 if __name__ == "__main__":
+    test_output_hw()
     test_filters_listed()
     test_geometry_and_filters()
     test_against_real_controlnet_aux()
