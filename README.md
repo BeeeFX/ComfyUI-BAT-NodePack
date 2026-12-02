@@ -48,6 +48,10 @@ For EXRs, **EXR Layer** selects passes and **Cryptomatte Matte** builds masks fr
 
 **Lines** extracts lines and edges for ControlNet or comp: Canny, soft edges (XDoG, TEED, HED), line art for photos, anime and manga, and straight lines (M-LSD), picked from one dropdown with a live preview of the result. `resolution` sets the detail level; the lines come out at the input image's size (`match_input_size`), or switch that off to choose `output_resolution`. In fullscreen, its settings stay at hand in a panel beside the picture. It replaces the line extractors of `comfyui_controlnet_aux`: old workflows using them open as Lines with the same settings and give the same lines (TEED, PiDiNet and AnyLine excepted; see [model setup](#optional-features)).
 
+### Pose
+
+**Pose** turns people (or animals) into pose keypoints for ControlNet: it finds each person, places their body, hand and face points, and draws them in the standard 18-point format ControlNet pose models are trained on. Pick the model from one dropdown, switch body, hands and face on or off, and watch the live preview update; moving `confidence`, `line_scale` or the toggles only redraws the cached detections. Output size follows the same rules as Lines (`match_input_size`, else `output_resolution`), and the drawing stays crisp at any size. The second output is the keypoints themselves (`POSE_KEYPOINT`). It replaces the pose preprocessors of `comfyui_controlnet_aux`; see [Pose details](#pose-details).
+
 ### Object segmentation
 
 **SAM 3.1 Segmenter** shows the mask live as you click the object, or finds it from a description ("person"), then tracks it through the clip in both directions. It runs on ComfyUI's built-in SAM 3.1; see [model setup](#optional-features). **SeC Segmenter** is slower but finds the object again across hard edit cuts; it needs [extra setup](#optional-features).
@@ -114,6 +118,7 @@ Names match the Add Node menu; the 🦇 prefix is omitted here.
 | **Layered Images** | Composite up to eight masked layers. |
 | **Rescale** | Resize image and mask while comparing at a fixed viewing size. |
 | **Lines** | Extract lines and edges for ControlNet or comp, with a live preview. |
+| **Pose** | Pose keypoints (body, hands, face, or animals) for ControlNet, with a live preview. |
 | **Exposure Bracket** | Prepare exposures for LTX HDR reconstruction. |
 | **Exposure Merge** | Merge reconstructed passes into linear HDR. |
 | **HDR Tonal Composite** | Blend reconstructed shadows and highlights into a shot. |
@@ -194,7 +199,30 @@ Install these with the Python environment that runs ComfyUI:
 
 - **Lines:** Canny, XDoG and standard lineart need nothing. The model filters (TEED, HED, lineart realistic / anime / manga, M-LSD) fetch their weights on first use into `models/lines/` (0.25–218 MB each, about 460 MB in all), from pinned URLs checked against a sha256; turn off `auto_download` to place them by hand instead (the error names the URL and the path). Every weight is MIT or Apache-2.0: see [bat_lines_nets/NOTICE.md](bat_lines_nets/NOTICE.md). TEED uses its author's weights rather than the non-commercial copy `comfyui_controlnet_aux` downloads, so migrated TEED lines look different; PiDiNet (research-only licence) and AnyLine migrate to TEED.
 
+- **Pose:** needs `onnxruntime` in ComfyUI's Python (`python -m pip install onnxruntime-gpu`, or `onnxruntime` for CPU only). The weights (55–229 MB each, about 830 MB for all five) download on first use into `models/pose/`, from pinned URLs checked against a sha256; turn off `auto_download` to place them by hand (the error names the URL and the path). See [Pose details](#pose-details).
+
 To prevent the SeC model download, connect **SeC Advanced Params** and turn off `auto_download` before running.
+
+### Pose details
+
+**Models** (`model`), all with Apache-2.0 weights; licences and sources are listed in `models/pose/LICENSES.md`:
+
+| Choice | Points | Weights |
+| --- | --- | --- |
+| **DWPose-L** (default) | body, feet, hands, face (133) | `pose/dwpose/dw-ll_ucoco_384.onnx` |
+| **RTMW-l\*** | the same 133, a newer model | `pose/rtmw/rtmw-dw-x-l_simcc-cocktail14_270e-384x288_20231122.onnx` |
+| **Body only (RTMPose-x)** | body (17) | `pose/rtmpose/rtmpose-x_simcc-body7_pt-body7_700e-384x288-71d7b7e9_20230629.onnx` |
+| **Animal (RTMPose AP-10K)** | animal body (17) | `pose/rtmpose_animal/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.onnx` |
+
+People and animals are found by YOLOX-L (`pose/yolox/yolox_l.onnx`, COCO's 80 classes; animals are its ten animal classes, so species COCO lacks may be missed). *Animal pose model trained on AP-10K (Yu et al., NeurIPS 2021), CC BY 4.0. Model weights by OpenMMLab (RTMPose), Apache-2.0.* The whole-body models were trained partly on COCO-WholeBody, whose annotations are for non-commercial research; the studio judges by the weights licence, and `models/pose/LICENSES.md` records that decision. The OpenMMLab models are published as zips: the node checks the zip's sha256, keeps its `end2end.onnx` under the name above, and checks that too. The models run on the GPU through onnxruntime's CUDA provider when it is available, otherwise on the CPU (`BAT_POSE_ORT_DEVICE=cpu` forces the CPU). ComfyUI's **Unload models** releases them.
+
+**Drawing.** The picture is the pack's own implementation of the standard pose format, written from the format's specification (point order, limb pairs, colours, widths), not from an existing drawing library. `line_scale` 1 is the standard look at the processing size (`resolution`); widths follow the output size, so a 4K output looks like the 512 px drawing scaled up. xinsr's SDXL pose ControlNet was trained with thicker sticks: use `line_scale` 2 at a `resolution` of 500–999 px and 3 at 1000–1999 px (`comfyui_controlnet_aux`'s `scale_stick_for_xinsr_cn` did the same, by the canvas's side). Nothing found on a frame gives a black frame.
+
+**Animals.** When the detector finds no animal, the animal model tries the whole frame; if its points' mean confidence is under `confidence`, that frame is black, its keypoints are empty, and the node says "no animal found on frame N" in its preview bar (and a notification).
+
+**Keypoints output** (`POSE_KEYPOINT`): a list with one dict per frame, `{"people": [{"pose_keypoints_2d", "face_keypoints_2d", "hand_left_keypoints_2d", "hand_right_keypoints_2d", "foot_keypoints_2d"}], "canvas_width", "canvas_height"}`. Each list is flat `x, y, confidence` in **pixels of the output image** (absolute, not 0–1: the convention core ComfyUI's pose nodes read, with the canvas size alongside to normalise if needed). Body is 18 points; face is 70 (68 landmarks, then the right and left eye, as core ComfyUI lays it out); hands 21 each; feet 6 (whole-body models). Points under `confidence` are `0, 0, 0`; confidences are capped at 1. A part the model can't give, or that is switched off, is an empty list. Animals use `{"animals": [[x, y, c × 17], …], "canvas_width", "canvas_height"}` in the AP-10K point order.
+
+**Migrating from comfyui_controlnet_aux.** Old workflows open as Pose: `DWPreprocessor` and `OpenposePreprocessor` become DWPose-L, `AnimalPosePreprocessor` becomes the animal model. The hand/body/face switches, `resolution` and both output links carry over, the output stays at the processing size as before, and `scale_stick_for_xinsr_cn` becomes the matching `line_scale`. `OpenposePreprocessor` used older, non-commercial models, so its skeletons now come from DWPose-L and can differ.
 
 ## Example workflows
 
