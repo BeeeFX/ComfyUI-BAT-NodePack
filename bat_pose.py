@@ -1,12 +1,12 @@
 """
 🦇 Pose — pose keypoints for ControlNet: one node, the detector built in.
 
-It replaces comfyui_controlnet_aux's DWPose / OpenPose / AnimalPose
-preprocessors. A person (or animal) detector finds each subject, a top-down
-pose model places its keypoints, and the node draws them in the standard
-18-point body format ControlNet pose models are trained on, with hands and
-face for the whole-body models. The second output is the keypoints themselves
-(POSE_KEYPOINT), one dict per frame.
+It replaces comfyui_controlnet_aux's pose preprocessors (DWPreprocessor,
+OpenposePreprocessor, AnimalPosePreprocessor). A person (or animal) detector
+finds each subject, a top-down pose model places its keypoints, and the node
+draws them in the standard 18-point body format ControlNet pose models are
+trained on, with hands and face for the whole-body models. The second output
+is the keypoints themselves (POSE_KEYPOINT), one dict per frame.
 
 Inference is in bat_pose_runtime.py and the weights in bat_pose_models.py.
 This file holds the data format, the drawing, the node and its live preview.
@@ -14,7 +14,8 @@ This file holds the data format, the drawing, the node and its live preview.
 **The drawing is our own implementation of the standard pose format**, written
 from a data/visual specification (point order, limb pairs, colour table,
 widths) rather than from any existing drawing code: the widely copied
-implementation descends from CMU OpenPose's, which is non-commercial.
+implementation descends from Carnegie Mellon's original, which is
+licensed for non-commercial use only.
 
 Geometry: a frame is quantised to uint8, its short side scaled to `resolution`
 (the *processing* size — what the detector and the pose crops see), and the

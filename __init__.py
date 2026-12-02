@@ -86,12 +86,13 @@ lineart, TEED, HED, lineart realistic / anime / manga and M-LSD — so that pack
 Only commercially usable weights are used, pinned by URL and sha256 in a new
 ``models/lines`` folder; the networks are vendored in ``bat_lines_nets/``.
 
-2026-12-02: ``Bat_Pose`` ("🦇 Pose") replaces comfyui_controlnet_aux's DWPose,
-OpenPose and AnimalPose preprocessors the same way: one node with a ``model``
+2026-12-02: ``Bat_Pose`` ("🦇 Pose") replaces comfyui_controlnet_aux's pose
+preprocessors (``DWPreprocessor``, ``OpenposePreprocessor``,
+``AnimalPosePreprocessor``) the same way: one node with a ``model``
 dropdown (DWPose-L, RTMW-l*, RTMPose-x body, RTMPose AP-10K animal), the YOLOX
 detector built in, ONNX weights pinned by URL and sha256 in ``models/pose``.
 The drawing is the pack's own implementation of the standard pose format, so
-none of the non-commercial OpenPose drawing code comes along.
+none of the usual non-commercial (CMU-derived) drawing code comes along.
 """
 
 import importlib
