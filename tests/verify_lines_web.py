@@ -90,7 +90,7 @@ def test_visibility():
         "lineart manga": {"auto_download"},
         "mlsd": {"mlsd_score", "mlsd_distance", "mlsd_line_width", "auto_download"},
     }
-    always = {"filter", "resolution", "output_size", "invert", "preview_frame"}
+    always = {"filter", "resolution", "match_input_size", "invert", "preview_frame"}
     reachable = set()
     for f in FILTERS:
         styles = ["soft", "scribble"] if f == "xdog" else ["soft"]
@@ -107,7 +107,14 @@ def test_visibility():
                 want = always | expect[f]
             check(f"{f}{' / ' + st if f == 'xdog' else ''}: shows its own settings only", shown == want,
                   f"extra {sorted(shown - want)} missing {sorted(want - shown)}")
-    check("every widget is visible for some filter", reachable == set(WIDGETS), str(set(WIDGETS) - reachable))
+    off = set(js(f"visibleWidgets({json.dumps({'filter': 'canny', 'match_input_size': False})})"))
+    check("match_input_size off shows output_resolution", "output_resolution" in off)
+    check("match_input_size on hides output_resolution",
+          "output_resolution" not in set(js(f"visibleWidgets({json.dumps({'filter': 'canny', 'match_input_size': True})})")))
+    reachable |= off
+    # output_size is legacy and never shown (match_input_size replaced it).
+    check("every widget but the legacy output_size is visible for some setting",
+          reachable == set(WIDGETS) - {"output_size"}, str(set(WIDGETS) - {"output_size"} - reachable))
 
 
 # ---------------------------------------------------------------------------
@@ -123,9 +130,12 @@ def test_migration_arrays():
     check("linesValues has one value per widget", len(d) == len(WIDGETS), f"{len(d)} vs {len(WIDGETS)}")
     py = lines._defaults()
     got = as_params(d)
-    diffs = {k: (got[k], py[k]) for k in WIDGETS if got[k] != py[k] and k != "output_size"}
-    check("migration defaults == the node's defaults (bar output_size)", not diffs, str(diffs))
-    check("migrated nodes keep processing size", got["output_size"] == "processing")
+    sized = {"output_size", "match_input_size"}
+    diffs = {k: (got[k], py[k]) for k in WIDGETS if got[k] != py[k] and k not in sized}
+    check("migration defaults == the node's defaults (bar the output size)", not diffs, str(diffs))
+    check("migrated nodes keep processing size",
+          got["output_size"] == "processing" and got["match_input_size"] is False
+          and got["output_resolution"] == 0)
 
     samples = {
         "CannyEdgePreprocessor": [30, 90, 768],
@@ -199,7 +209,7 @@ def test_end_to_end():
     ]
     for cls, old, ref in cases:
         p = lines.params_from_request(as_params(js(f"mapToLines({json.dumps(cls)}, {json.dumps(old)})")))
-        out = lines.run_filter(f, p, None if p["output_size"] == "processing" else (300, 420))
+        out = lines.run_filter(f, p, lines.output_hw(p, 300, 420))
         check(f"{cls} {old}: migrated node gives the same bytes", np.array_equal(out, ref()))
 
 

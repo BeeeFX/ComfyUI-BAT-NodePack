@@ -330,12 +330,10 @@ export function addBatFullscreen(node, widget, el, opts = {}) {
         body.appendChild(el);
         document.body.appendChild(overlay);
 
-        if (btn) {
-            btnGlyph.textContent = "⤡";
-            btnLabel.textContent = "Exit";
-            btn.title = "Exit fullscreen (Esc)";
-            btn.setAttribute("aria-label", "Exit fullscreen");
-        }
+        // One way out: the bar's "Exit fullscreen" (and Esc). The editor's own
+        // button would be a second Exit, and on an editor whose button hangs at
+        // the top it sat right under the bar's (🦇 Lines, 2026-12-02).
+        if (btn) btn.style.display = "none";
 
         // Bubble phase on window, deliberately — it runs AFTER the editor's own
         // keydown handler on the root, so `defaultPrevented` tells us whether
@@ -386,12 +384,7 @@ export function addBatFullscreen(node, widget, el, opts = {}) {
         try { overlay?.remove(); } catch (_) {}
         overlay = null;
 
-        if (btn) {
-            btnGlyph.textContent = "⛶";
-            btnLabel.textContent = "Fullscreen";
-            btn.title = "Fullscreen";
-            btn.setAttribute("aria-label", "Fullscreen");
-        }
+        if (btn) btn.style.display = "";
 
         if (isNodeAlive(node)) {
             widget.hidden = false;

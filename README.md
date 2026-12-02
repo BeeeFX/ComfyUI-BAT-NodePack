@@ -46,7 +46,7 @@ For EXRs, **EXR Layer** selects passes and **Cryptomatte Matte** builds masks fr
 
 ### Line extraction
 
-**Lines** extracts lines and edges for ControlNet or comp: Canny, soft edges (XDoG, TEED, HED), line art for photos, anime and manga, and straight lines (M-LSD), picked from one dropdown with a live preview of the result. It replaces the line extractors of `comfyui_controlnet_aux`: old workflows using them open as Lines with the same settings and give the same lines (TEED, PiDiNet and AnyLine excepted; see [model setup](#optional-features)).
+**Lines** extracts lines and edges for ControlNet or comp: Canny, soft edges (XDoG, TEED, HED), line art for photos, anime and manga, and straight lines (M-LSD), picked from one dropdown with a live preview of the result. `resolution` sets the detail level; the lines come out at the input image's size (`match_input_size`), or switch that off to choose `output_resolution`. In fullscreen, its settings stay at hand in a panel beside the picture. It replaces the line extractors of `comfyui_controlnet_aux`: old workflows using them open as Lines with the same settings and give the same lines (TEED, PiDiNet and AnyLine excepted; see [model setup](#optional-features)).
 
 ### Object segmentation
 

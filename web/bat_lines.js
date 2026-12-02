@@ -20,6 +20,15 @@
  * values. Views: the lines, the source, or a wipe between them (drag).
  * The last picture is kept per node in localStorage so a reopened workflow
  * shows something before the next run, and replayed after Ctrl+Z.
+ *
+ * Fullscreen settings
+ * -------------------
+ * In fullscreen the node's own widgets are out of sight, so a settings panel
+ * opens beside the picture. It is a second view of the SAME widgets, not a copy
+ * of the settings: every edit writes widget.value and runs widget.callback, so
+ * the filter-dependent visibility, the preview and the saved workflow all follow
+ * exactly as if the widget had been edited on the node. The panel is rebuilt
+ * from visibleWidgets() on every change, so switching filter swaps its rows.
  */
 
 import { app } from "../../scripts/app.js";
@@ -36,7 +45,8 @@ const DEBOUNCE_MS = 200;
 
 /** Which widgets show for these values. Pure: tests/verify_lines_web.py runs it. */
 function visibleWidgets(values) {
-    const ALWAYS = ["filter", "resolution", "output_size", "invert", "preview_frame"];
+    // output_size is legacy and never shown: match_input_size replaced it.
+    const ALWAYS = ["filter", "resolution", "match_input_size", "invert", "preview_frame"];
     const MODEL_FILTERS = ["teed", "hed", "lineart realistic", "lineart anime", "lineart manga", "mlsd"];
     const PER_FILTER = {
         "canny": ["canny_low", "canny_high"],
@@ -57,6 +67,7 @@ function visibleWidgets(values) {
             : ["xdog_sigma", "xdog_k", "xdog_sharpen", "xdog_threshold", "xdog_softness"]);
     }
     if (MODEL_FILTERS.indexOf(f) >= 0) shown.push("auto_download");
+    if (values.match_input_size === false) shown.push("output_resolution");
     return shown;
 }
 
@@ -66,7 +77,7 @@ const PARAMS = [
     "xdog_style", "xdog_sigma", "xdog_k", "xdog_sharpen", "xdog_threshold",
     "xdog_softness", "xdog_scribble_threshold", "standard_sigma", "standard_threshold",
     "teed_safe_steps", "hed_safe", "lineart_coarse", "mlsd_score", "mlsd_distance",
-    "mlsd_line_width", "auto_download",
+    "mlsd_line_width", "auto_download", "match_input_size", "output_resolution",
 ];
 
 const one = (v) => (Array.isArray(v) ? v[0] : v);
@@ -97,6 +108,22 @@ function values(node) {
         if (PARAMS.includes(w.name) || w.name === "preview_frame") out[w.name] = w.value;
     }
     return out;
+}
+
+/**
+ * Old nodes (and controlnet_aux migrations) carry output_size "processing".
+ * Show them as what they do: match_input_size off, output_resolution 0 (the
+ * processing size), and hand the decision to the new controls.
+ */
+function adoptLegacyOutputSize(node) {
+    const legacy = node.widgets?.find((w) => w.name === "output_size");
+    if (!legacy || legacy.value !== "processing") return;
+    const match = node.widgets.find((w) => w.name === "match_input_size");
+    const res = node.widgets.find((w) => w.name === "output_resolution");
+    if (!match || !res) return;
+    match.value = false;
+    res.value = 0;
+    legacy.value = "input";
 }
 
 function syncVisibility(node) {
@@ -142,6 +169,8 @@ function buildViewer(node) {
 
     const area = document.createElement("div");
     area.style.cssText = "position:relative;flex:1 1 auto;min-height:0;cursor:default;";
+    // Picture area: where bat_fullscreen.js hangs its button (not over the bar).
+    area.dataset.batFsMount = "1";
     const imgCss = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;";
     const srcImg = document.createElement("img");
     srcImg.style.cssText = imgCss;
@@ -150,7 +179,14 @@ function buildViewer(node) {
     const handle = document.createElement("div");
     handle.style.cssText = "position:absolute;top:0;bottom:0;width:1px;background:#e6b800;pointer-events:none;";
     area.append(srcImg, linesImg, handle);
-    root.append(bar, area);
+
+    // Picture and, in fullscreen only, the settings panel beside it.
+    const body = document.createElement("div");
+    body.style.cssText = "display:flex;flex:1 1 auto;min-height:0;";
+    const settings = buildSettingsPanel(node, track);
+    body.append(area, settings.el);
+    root.append(bar, body);
+    node._batLinesSettings = settings;
 
     function paint() {
         for (const [k, b] of Object.entries(buttons)) {
@@ -328,6 +364,116 @@ function buildViewer(node) {
 }
 
 /* ==========================================================================
+ * Fullscreen settings panel
+ * ========================================================================== */
+
+const label = (w) => (w.label || w.name).replace(/_/g, " ");
+
+function comboValues(w) {
+    const v = w.options?.values;
+    return typeof v === "function" ? v(w, app.canvas, null) : (v || []);
+}
+
+/** Set a widget the way editing it on the node would, so every hook runs. */
+function setWidget(node, w, value) {
+    w.value = value;
+    w.callback?.(value, app.canvas, node, null, null);
+    node.setDirtyCanvas?.(true, true);
+}
+
+function buildSettingsPanel(node, track) {
+    const el = document.createElement("div");
+    el.className = "bat-lines-settings";
+    el.style.cssText = "display:none;flex:0 0 260px;overflow-y:auto;padding:8px 10px;"
+        + "background:#181818;border-left:1px solid #2a2a2a;box-sizing:border-box;";
+    // Keys typed in the panel belong to its inputs, not to ComfyUI's shortcuts
+    // (Escape still reaches the fullscreen overlay: we never preventDefault it).
+    track.listener(el, "keydown", (e) => { if (e.key !== "Escape") e.stopPropagation(); });
+    track.listener(el, "pointerdown", (e) => e.stopPropagation());
+
+    const inputCss = "width:100%;box-sizing:border-box;background:#262626;color:#ddd;"
+        + "border:1px solid #444;border-radius:3px;padding:2px 4px;font:11px sans-serif;";
+
+    function row(w) {
+        const r = document.createElement("label");
+        r.style.cssText = "display:block;margin:0 0 8px 0;";
+        const name = document.createElement("div");
+        name.textContent = label(w);
+        name.style.cssText = "margin-bottom:2px;opacity:.75;";
+        r.appendChild(name);
+
+        let input;
+        if (w.type === "combo" || Array.isArray(w.options?.values) || typeof w.options?.values === "function") {
+            input = document.createElement("select");
+            for (const v of comboValues(w)) {
+                const o = document.createElement("option");
+                o.value = o.textContent = String(v);
+                if (String(v) === String(w.value)) o.selected = true;
+                input.appendChild(o);
+            }
+            input.onchange = () => { setWidget(node, w, input.value); rebuild(); };
+        } else if (w.type === "toggle" || typeof w.value === "boolean") {
+            input = document.createElement("input");
+            input.type = "checkbox";
+            input.checked = !!w.value;
+            input.style.cssText = "margin:0;";
+            input.onchange = () => { setWidget(node, w, input.checked); rebuild(); };
+        } else if (w.type === "number" || typeof w.value === "number") {
+            input = document.createElement("input");
+            input.type = "number";
+            const o = w.options || {};
+            if (o.min !== undefined) input.min = String(o.min);
+            if (o.max !== undefined) input.max = String(o.max);
+            // Frontend number widgets keep the real step in step2; the legacy
+            // `step` is 10x it.
+            const step = o.step2 ?? (o.step !== undefined ? o.step / 10 : undefined);
+            if (step !== undefined) input.step = String(step);
+            input.value = String(w.value);
+            input.onchange = () => {
+                let v = Number(input.value);
+                if (!Number.isFinite(v)) { input.value = String(w.value); return; }
+                if (o.min !== undefined) v = Math.max(o.min, v);
+                if (o.max !== undefined) v = Math.min(o.max, v);
+                if (o.round) v = Math.round(v / o.round) * o.round;
+                setWidget(node, w, v);
+                rebuild();
+            };
+        } else {
+            input = document.createElement("input");
+            input.type = "text";
+            input.value = w.value == null ? "" : String(w.value);
+            input.onchange = () => { setWidget(node, w, input.value); rebuild(); };
+        }
+        if (input.type !== "checkbox") input.style.cssText = inputCss;
+        r.appendChild(input);
+        return r;
+    }
+
+    function rebuild() {
+        if (el.style.display === "none" || !isNodeAlive(node)) return;
+        const shown = visibleWidgets(values(node));
+        const keepScroll = el.scrollTop;
+        el.replaceChildren();
+        const title = document.createElement("div");
+        title.textContent = "Settings";
+        title.style.cssText = "font-weight:bold;margin-bottom:8px;color:#eee;";
+        el.appendChild(title);
+        for (const name of shown) {
+            const w = node.widgets?.find((x) => x.name === name);
+            if (w) el.appendChild(row(w));
+        }
+        el.scrollTop = keepScroll;
+    }
+
+    return {
+        el,
+        show() { el.style.display = ""; rebuild(); },
+        hide() { el.style.display = "none"; el.replaceChildren(); },
+        rebuild,
+    };
+}
+
+/* ==========================================================================
  * Registration
  * ========================================================================== */
 
@@ -338,7 +484,14 @@ function hookWidgets(node) {
         const orig = w.callback;
         w.callback = function (...args) {
             const r = orig ? orig.apply(this, args) : undefined;
-            if (w.name === "filter" || w.name === "xdog_style") syncVisibility(node);
+            if (w.name === "match_input_size" || w.name === "output_resolution") {
+                // The new controls own the output size from now on.
+                const legacy = node.widgets?.find((x) => x.name === "output_size");
+                if (legacy) legacy.value = "input";
+            }
+            if (w.name === "filter" || w.name === "xdog_style" || w.name === "match_input_size") {
+                syncVisibility(node);
+            }
             node._batLinesChanged?.(w.name);
             return r;
         };
@@ -361,7 +514,10 @@ app.registerExtension({
             const widget = addBatDOMWidget(this, "bat_lines_preview", "bat_lines_preview", el, {
                 minWidth: 300, height: 280, growable: true,
             });
-            addBatFullscreen(this, widget, el);
+            addBatFullscreen(this, widget, el, {
+                onEnter: () => this._batLinesSettings?.show(),
+                onExit: () => this._batLinesSettings?.hide(),
+            });
             hookWidgets(this);
             syncVisibility(this);
             clampNodeSize(this, 300, 0);
@@ -376,6 +532,7 @@ app.registerExtension({
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function () {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
+            adoptLegacyOutputSize(this);
             hookWidgets(this);
             syncVisibility(this);
             return r;

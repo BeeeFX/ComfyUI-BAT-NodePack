@@ -289,7 +289,7 @@ function indexSwitchInputs(slot, name) {
 //   11 xdog_softness, 12 xdog_scribble_threshold, 13 standard_sigma,
 //   14 standard_threshold, 15 teed_safe_steps, 16 hed_safe, 17 lineart_coarse,
 //   18 mlsd_score, 19 mlsd_distance, 20 mlsd_line_width, 21 auto_download,
-//   22 preview_frame
+//   22 preview_frame, 23 match_input_size, 24 output_resolution
 //
 // Every migrated node gets output_size "processing": controlnet_aux returned
 // its lines at the working resolution, and whatever is downstream was built
@@ -307,6 +307,7 @@ function linesValues(over) {
         xdog_scribble_threshold: 32, standard_sigma: 6.0, standard_threshold: 8.0,
         teed_safe_steps: 2, hed_safe: true, lineart_coarse: false, mlsd_score: 0.1,
         mlsd_distance: 0.1, mlsd_line_width: 1, auto_download: true, preview_frame: 0,
+        match_input_size: false, output_resolution: 0,
     };
     Object.assign(v, over || {});
     return [v.filter, v.resolution, v.output_size, v.invert, v.canny_low, v.canny_high,
@@ -314,7 +315,7 @@ function linesValues(over) {
             v.xdog_softness, v.xdog_scribble_threshold, v.standard_sigma,
             v.standard_threshold, v.teed_safe_steps, v.hed_safe, v.lineart_coarse,
             v.mlsd_score, v.mlsd_distance, v.mlsd_line_width, v.auto_download,
-            v.preview_frame];
+            v.preview_frame, v.match_input_size, v.output_resolution];
 }
 
 /** controlnet_aux treats a resolution under 64 (or a non-number) as 512. */

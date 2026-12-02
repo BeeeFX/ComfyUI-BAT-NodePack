@@ -18,11 +18,12 @@ workflows migrate onto this node and must keep producing the same lines:
   ``2 * (255 - dog)`` overflows in uint8 there too). `tests/verify_lines.py`
   holds this to byte equality against a transcription of the original code.
 
-What is new: `output_size` brings the lines back to the plate's size (the
-default — controlnet_aux left them at processing size, which is what migrated
-nodes keep), a MASK output, `invert`, a graded (not thresholded) edge-only XDoG, and
-a live preview (see web/bat_lines.js) that re-runs the filter on the cached
-frame as widgets change, through the same `run_filter()` the node uses.
+What is new: `match_input_size` brings the lines back to the plate's size (the
+default; off, `output_resolution` picks the size, 0 = processing size, which
+is what controlnet_aux returned and what migrated nodes keep), a MASK output,
+`invert`, a graded (not thresholded) edge-only XDoG, and a live preview (see
+web/bat_lines.js) that re-runs the filter on the cached frame as widgets change,
+through the same `run_filter()` the node uses.
 
 The networks are in ``bat_lines_nets/`` and their weights in
 ``bat_lines_models.py``.
@@ -197,11 +198,27 @@ def _no_model(filter_name, img, p):
 # One frame, end to end
 # ---------------------------------------------------------------------------
 
+def output_hw(p, h, w):
+    """The (H, W) the lines come out at for an (h, w) frame, or None for the
+    processing size. `output_size` is the legacy switch: 'processing' (old
+    migrated nodes, and API prompts made before the toggle) wins; otherwise
+    match_input_size, then output_resolution (0 = processing size)."""
+    if p.get("output_size") == "processing":
+        return None
+    if p.get("match_input_size", True):
+        return (h, w)
+    r = int(p.get("output_resolution", 0) or 0)
+    if r <= 0:
+        return None
+    k = float(r) / float(min(h, w))
+    return (max(1, int(round(h * k))), max(1, int(round(w * k))))
+
+
 def run_filter(frame, p, out_hw=None):
     """Lines for one (H,W,C) float frame, as a (H', W') uint8 array.
 
-    `out_hw` is the size to return at — the frame's own size for
-    output_size=input — or None to stay at processing size. Both the node and
+    `out_hw` is the size to return at (see output_hw()), or None to stay at
+    processing size. Both the node and
     the preview endpoint come through here, so the preview IS the render.
     """
     name = p["filter"]
@@ -346,13 +363,14 @@ class BatLines:
                     "The extraction method. " + " ".join(
                         f"{k}: {v}" for k, v in FILTERS.items())}),
                 "resolution": ("INT", {"default": 512, "min": 0, "max": MAX_RESOLUTION, "step": 64,
-                    "tooltip": "Short side the filter works at (the detail level). "
+                    "tooltip": "Detail level: the short side the filter works at. "
                                "0 = the image's own size. Lines from a model filter "
-                               "look best near 512-1024."}),
+                               "look best near 512-1024. Where the lines come out is "
+                               "match_input_size / output_resolution."}),
                 "output_size": (OUTPUT_SIZES, {"default": "input", "tooltip":
-                    "input = lines at the image's size (fits a ControlNet or a comp "
-                    "directly). processing = at the working size, as "
-                    "comfyui_controlnet_aux returned them."}),
+                    "Legacy, always hidden: replaced by match_input_size and "
+                    "output_resolution. 'processing' (old migrated nodes) still "
+                    "means lines at the processing size."}),
                 "invert": ("BOOLEAN", {"default": False, "tooltip":
                     "Black lines on white instead of white on black."}),
                 "canny_low": ("INT", {"default": 100, "min": 0, "max": 255, "tooltip":
@@ -399,6 +417,15 @@ class BatLines:
                     "checksummed) into models/lines. Off = fail with instructions."}),
                 "preview_frame": ("INT", {"default": 0, "min": 0, "max": 99999, "tooltip":
                     "Which frame of the batch the live preview shows."}),
+                # Added 2026-12-02, at the END so saved widgets_values keep lining up.
+                "match_input_size": ("BOOLEAN", {"default": True, "tooltip":
+                    "On: the lines come out at the input image's size, whatever the "
+                    "resolution (fits a ControlNet or a comp directly). Off: choose "
+                    "the output size with output_resolution."}),
+                "output_resolution": ("INT", {"default": 0, "min": 0, "max": MAX_RESOLUTION, "step": 64,
+                    "tooltip": "Short side of the output when match_input_size is off. "
+                               "0 = the processing size (what comfyui_controlnet_aux "
+                               "returned)."}),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -427,7 +454,7 @@ class BatLines:
             raise ValueError(f"unknown filter {p['filter']!r}")
 
         n, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
-        out_hw = (h, w) if p["output_size"] == "input" else None
+        out_hw = output_hw(p, h, w)
 
         if p["filter"] in MODEL_FILTERS:
             # Fail before the loop, with the download instructions, rather than
@@ -520,7 +547,7 @@ def render_preview(entry, p, frame_index):
     """The preview's lines for one cached frame, at the size the node outputs."""
     frame, exact = _frame_for(entry, frame_index)
     h, w = int(frame.shape[0]), int(frame.shape[1])
-    out_hw = (h, w) if p["output_size"] == "input" else None
+    out_hw = output_hw(p, h, w)
     with _run_lock:
         lines = run_filter(frame, p, out_hw)
     return lines, {"exact": exact, "w": int(lines.shape[1]), "h": int(lines.shape[0])}
