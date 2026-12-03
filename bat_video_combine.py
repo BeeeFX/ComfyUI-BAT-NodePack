@@ -234,6 +234,14 @@ def _resolve_widget_values(fmt: dict, overrides: dict) -> dict:
     for name, spec in widgets.items():
         opts = spec.get("options")
         if opts and values.get(name) is not None and values[name] not in opts:
+            # API / Farm / Bridge prompts can send a number for a string
+            # option (slices 24 vs "24", bit_depth 10 vs "10"): match the
+            # spelling and keep the option's own value, as Volt Write does.
+            # It used to fall back to the default ("not a valid slices").
+            same = next((o for o in opts if str(o) == str(values[name])), None)
+            if same is not None:
+                values[name] = same
+                continue
             logger.warning(
                 "Bat_VideoCombine: %s is not a valid %s for %s — using %r.",
                 values[name], name, fmt.get("label", "format"), spec.get("default"),

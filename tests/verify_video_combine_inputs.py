@@ -96,6 +96,18 @@ def main():
         check("ProRes profile 4444 is honoured", vals.get("profile") == "4444", repr(vals))
         check("... and derives a 4:4:4 pix_fmt", "444" in str(vals.get("pix_fmt")), repr(vals))
 
+    print("\nvalues as API / Farm prompts send them")
+    ffv1 = formats.get("video/ffv1-mkv")
+    h264 = formats.get("video/h264-mp4")
+    if ffv1 is not None and h264 is not None:
+        check("a number for a string combo is accepted (slices 24 -> '24')",
+              vc._resolve_widget_values(ffv1, {"slices": 24}).get("slices") == "24")
+        v = vc._resolve_widget_values(h264, {"bit_depth": 10})
+        check("... and drives its derived value (bit_depth 10 -> 10-bit pix_fmt)",
+              v.get("bit_depth") == "10" and "10" in str(v.get("pix_fmt")), repr(v))
+        check("a value that is really not on offer still falls back",
+              vc._resolve_widget_values(ffv1, {"slices": 7}).get("slices") == "16")
+
     print("\nnothing else changed")
     face = json.loads(json.dumps(it))
     check("/object_info still lists only `audio` as optional",
