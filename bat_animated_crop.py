@@ -292,6 +292,12 @@ def _crop_rotated_chunk(image, in_mask, rect_mask, rects, idx, w, h, fill,
 
 def _b64_jpeg(arr_hwc: np.ndarray, max_dim: int = 720, quality: int = 78) -> str:
     """Downscaled base64 JPEG of an (H,W,3) uint8 numpy array."""
+    # Pillow 13 refuses mode "RGB" for an RGBA or 1-channel array (older
+    # Pillow scrambled the preview instead): keep the colour channels, or
+    # show a single channel as grey.
+    if arr_hwc.shape[-1] != 3:
+        arr_hwc = (arr_hwc[..., :3] if arr_hwc.shape[-1] > 3
+                   else np.repeat(arr_hwc[..., :1], 3, axis=-1))
     im = Image.fromarray(arr_hwc, "RGB")
     if max(im.size) > max_dim:
         r = max_dim / max(im.size)

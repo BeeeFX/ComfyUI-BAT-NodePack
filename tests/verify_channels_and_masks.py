@@ -1,0 +1,138 @@
+#!/usr/bin/env python
+"""
+Feed the crop / grade / roto nodes the IMAGE and MASK shapes other packs emit.
+
+    $ python tests/verify_channels_and_masks.py
+
+ComfyUI's IMAGE is nominally (B,H,W,3) and MASK (B,H,W), but plenty of nodes
+hand over something else: core's Join Image with Alpha and most background
+removers give (B,H,W,4), a few give (B,H,W,1), and some masks arrive as a bare
+(H,W). Every case below used to fail the node outright:
+
+* RGBA / 1-channel IMAGE: the editor's preview JPEG. Pillow 13 (the ComfyUI
+  0.45 env) refuses `Image.fromarray(arr, "RGB")` for a 4- or 1-channel array,
+  where older Pillow quietly scrambled the thumbnail — so this broke with the
+  0.45 upgrade even though the crop / grade maths handle any channel count.
+
+Runs on CPU, no server.
+"""
+
+import json
+import os
+import sys
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PACK = os.path.dirname(HERE)
+COMFY = os.path.dirname(os.path.dirname(PACK))
+sys.path.insert(0, COMFY)
+
+
+class _Routes:
+    def _deco(self, *a, **k):
+        def wrap(fn):
+            return fn
+        return wrap
+    get = post = put = delete = patch = _deco
+
+
+_server = types.ModuleType("server")
+_server.PromptServer = types.SimpleNamespace(
+    instance=types.SimpleNamespace(routes=_Routes(),
+                                   send_sync=lambda *a, **k: None))
+_server.web = types.SimpleNamespace(Response=object, json_response=object,
+                                    FileResponse=object)
+sys.modules.setdefault("server", _server)
+
+import importlib.util                                 # noqa: E402
+
+import torch                                          # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "batpack", os.path.join(PACK, "__init__.py"),
+    submodule_search_locations=[PACK])
+batpack = importlib.util.module_from_spec(_spec)
+sys.modules["batpack"] = batpack
+_spec.loader.exec_module(batpack)
+M = {name: sys.modules[f"batpack.{name}"] for name in (
+    "bat_crop", "bat_animated_crop", "bat_ref_aligner", "bat_grade",
+    "bat_animated_grade", "bat_roto")}
+
+FAILURES = []
+
+
+def check(name, cond, detail=""):
+    print(f"  {'ok  ' if cond else 'FAIL'} {name}{('  ' + detail) if detail and not cond else ''}")
+    if not cond:
+        FAILURES.append(name)
+
+
+def runs(name, fn):
+    """Run fn(); a raised exception is a failed check, the result is returned."""
+    try:
+        out = fn()
+    except Exception as exc:                          # the thing under test
+        check(name, False, f"{type(exc).__name__}: {exc}")
+        return None
+    check(name, True)
+    return out
+
+
+def img(c, n=2, h=40, w=56):
+    torch.manual_seed(c)
+    return torch.rand(n, h, w, c)
+
+
+def crop(image, mask=None):
+    return M["bat_crop"].BatCrop().crop(
+        image, 8, 8, 24, 16, 0.0, 8, False, "free", True, "black", mask=mask)
+
+
+def anim_crop(image, mask=None):
+    st = json.dumps({"keyframes": {"0": {"x": 8, "y": 8, "w": 24, "h": 16, "angle": 0.0}}})
+    return M["bat_animated_crop"].BatAnimatedCrop().crop(
+        image, st, 8, False, "free", True, "black", mask=mask)
+
+
+def ref_align(image, mask=None):
+    return M["bat_ref_aligner"].RefAligner().align(
+        image, image, 0, 0, 1.0, 0.0, "edge_pixel", "128,128,128", True, mask=mask)
+
+
+def grade(image, mask=None):
+    return M["bat_grade"].BatGrade().grade(
+        image, 0.0, 1.0, 0.1, 1.2, 1.0, 0.0, 1.0, False, False, 0, mask=mask)
+
+
+def anim_grade(image, mask=None):
+    st = json.dumps({"keyframes": {"0": {"gain": 1.5}}})
+    return M["bat_animated_grade"].BatAnimatedGrade().grade(image, st, mask=mask)
+
+
+def roto(image):
+    return M["bat_roto"].BatRoto().render(image, '{"shapes":[]}')
+
+
+NODES = (("Crop", crop), ("Animated Crop", anim_crop), ("Ref Aligner", ref_align),
+         ("Grade", grade), ("Animated Grade", anim_grade))
+
+
+def main():
+    print("\nRGBA and 1-channel IMAGEs (Pillow 13 preview)")
+    for c in (4, 1):
+        for label, fn in NODES:
+            runs(f"{label}: {c}-channel IMAGE", lambda fn=fn: fn(img(c)))
+        runs(f"Roto: {c}-channel IMAGE", lambda: roto(img(c)))
+    out = runs("Grade keeps the channel count", lambda: grade(img(4))["result"][0])
+    if out is not None:
+        check("... (4 in, 4 out)", out.shape[-1] == 4, str(tuple(out.shape)))
+
+    if FAILURES:
+        print(f"\n{len(FAILURES)} check(s) failed")
+        return 1
+    print("\nall ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

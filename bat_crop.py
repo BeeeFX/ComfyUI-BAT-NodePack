@@ -227,6 +227,12 @@ def constrain_rotated_rect(x, y, w, h, angle_deg, W, H):
 
 def _b64_jpeg(img_1hwc, max_dim=1024, quality=80):
     arr = (img_1hwc[0].clamp(0, 1).cpu().numpy() * 255.0).astype(np.uint8)
+    # Pillow 13 refuses mode "RGB" for an RGBA or 1-channel array (older
+    # Pillow scrambled the preview instead): keep the colour channels, or
+    # show a single channel as grey.
+    if arr.shape[-1] != 3:
+        arr = (arr[..., :3] if arr.shape[-1] > 3
+                   else np.repeat(arr[..., :1], 3, axis=-1))
     im = Image.fromarray(arr, "RGB")
     if max(im.size) > max_dim:
         r = max_dim / max(im.size)
