@@ -105,6 +105,14 @@ def main():
           {"images", "frame_rate", "filename_prefix", "format", "save_output", "audio"})
     check("input_order is unchanged", list(it["optional"].keys()) == ["audio"])
 
+    print("\ntemp files are unique per encode")
+    import tempfile
+    import torch
+    with tempfile.TemporaryDirectory(prefix="bat_vc_audio_") as tmp:
+        audio = {"waveform": torch.zeros(1, 2, 64), "sample_rate": 48000}
+        paths = {vc._audio_to_pcm_path(audio, tmp) for _ in range(5)}
+        check("five back-to-back audio wavs get five names", len(paths) == 5, repr(paths))
+
     if FAILURES:
         print(f"\n{len(FAILURES)} check(s) failed")
         return 1

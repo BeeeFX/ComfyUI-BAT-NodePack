@@ -566,7 +566,10 @@ def _audio_to_pcm_path(audio: dict, temp_dir: str) -> Optional[str]:
     sr = int(audio.get("sample_rate", 44100))
     pcm = np.clip(wave * 32767.0, -32768, 32767).astype(np.int16).T  # (samples, channels)
 
-    path = os.path.join(temp_dir, f"bat_audio_{int(time.time() * 1000)}.wav")
+    # uuid, not a millisecond timestamp: farm instances started from one
+    # install share this temp dir, and two encodes in the same millisecond
+    # muxed each other's audio (and the first to finish deleted the other's).
+    path = os.path.join(temp_dir, f"bat_audio_{uuid.uuid4().hex}.wav")
     ch = pcm.shape[1]
     n = pcm.shape[0]
     data_bytes = pcm.tobytes()
@@ -1890,7 +1893,9 @@ def _transcode_preview(target: dict, fps: float, trc: str,
     Encodes to a `.part` sibling and renames on success, so an aborted or
     failed encode can never leave a truncated mp4 in the cache for the next
     request to serve as a valid hit."""
-    part = f"{cached}.part"
+    # Unique per call: the per-key asyncio lock only serialises this process,
+    # and instances sharing a temp dir would otherwise write one .part file.
+    part = f"{cached}.{uuid.uuid4().hex[:8]}.part"
     try:
         subprocess.run([
             _ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "warning",
