@@ -496,8 +496,11 @@ async function rebuildCodecWidgets(node, formatLabel, savedValues, opts) {
 
     // addCustomWidget doesn't resize the node (unlike addWidget, which calls
     // expandToFitContent), so force a re-layout to grow the node enough to draw
-    // the newly inserted rows.
-    relayoutNode(node);
+    // the newly inserted rows. On a workflow load keep the saved height: this
+    // runs after configure() has applied it, and computeSize() only knows the
+    // player's minimum, so a node the artist had dragged taller snapped back
+    // to its minimum on every open, undo and tab switch.
+    relayoutNode(node, !!opts?.keepHeight);
 }
 
 // Minimum on-canvas size for the node (matches the floor set in onNodeCreated
@@ -512,12 +515,13 @@ const MIN_NODE_H = 360;
 // the node to the player's size and left no room for the codec rows. We keep a
 // hard floor (MIN_NODE_*) so removing all codec widgets can't shrink the node
 // below a usable player, and grow-only on width to preserve a manual resize.
-function relayoutNode(node) {
+function relayoutNode(node, keepHeight) {
     try {
         if (typeof node.computeSize === "function") {
             const computed = node.computeSize();
             const w = Math.max(node.size?.[0] || 0, computed[0], MIN_NODE_W);
-            const h = Math.max(computed[1] || 0, MIN_NODE_H);
+            const h = Math.max(computed[1] || 0, MIN_NODE_H,
+                               keepHeight ? (node.size?.[1] || 0) : 0);
             if (typeof node.setSize === "function") node.setSize([w, h]);
             else node.size = [w, h];
         } else if (typeof node.expandToFitContent === "function") {
@@ -560,7 +564,9 @@ function wireFormatWidget(node, attempt) {
     // Initial build for a freshly-dropped node keeps the format's curated JSON
     // default (h264 at 8-bit, the sane review-copy setting) — "deepest" only
     // applies once the artist deliberately switches to another codec.
-    rebuildCodecWidgets(node, formatWidget.value);
+    // keepHeight: on a workflow load this resolves after configure() applied
+    // the saved size (the spec fetch is async), so it must not undo it either.
+    rebuildCodecWidgets(node, formatWidget.value, undefined, { keepHeight: true });
 }
 
 function fmtTime(secs) {
@@ -1834,7 +1840,7 @@ app.registerExtension({
                     // letting its default silently re-derive the pixel format.
                     inferSourcesFromDerived(def, savedByName);
                 }
-                rebuildCodecWidgets(this, formatWidget.value, savedByName);
+                rebuildCodecWidgets(this, formatWidget.value, savedByName, { keepHeight: true });
             });
             // Re-apply the last preview for this workflow+node. Deferred a tick
             // so the graph's identity (used in the cache key) is settled.
