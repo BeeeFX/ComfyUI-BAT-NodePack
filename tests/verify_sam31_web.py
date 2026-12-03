@@ -16,7 +16,11 @@ import random
 import sys
 import types
 
-import quickjs
+try:
+    import quickjs
+except ImportError:
+    print("SKIP  quickjs not installed (pip install quickjs)")
+    sys.exit(0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.dirname(HERE)
