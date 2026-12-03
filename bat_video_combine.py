@@ -1918,6 +1918,9 @@ def _transcode_preview(target: dict, fps: float, trc: str,
         logger.warning("Bat_VideoCombine: preview transcode failed: %s", stderr[-500:])
         return {"error": "transcode failed", "stderr": stderr[-2000:]}
     except Exception as exc:
+        # A timeout or a missing ffmpeg: the artist only sees "preview could
+        # not be decoded", so the reason has to be in the server log.
+        logger.warning("Bat_VideoCombine: preview transcode failed: %s", exc)
         return {"error": str(exc)}
     finally:
         if os.path.exists(part):

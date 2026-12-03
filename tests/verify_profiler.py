@@ -923,6 +923,38 @@ def t_grid():
 
 t_grid()
 
+
+def t_warn_once():
+    """A probe fault is still swallowed (it may never fail a prompt) but is
+    logged once per site, so an empty chart has an explanation."""
+    print("\nprofiler faults are logged once")
+    import logging
+
+    class Grab(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    h = Grab()
+    prof.logger.addHandler(h)
+    try:
+        prof._WARNED.discard("a test site")
+        for _ in range(3):
+            try:
+                raise RuntimeError("boom")
+            except RuntimeError:
+                prof._warn_once("a test site")
+    finally:
+        prof.logger.removeHandler(h)
+    check("three faults at one site log one warning", len(h.records) == 1, str(len(h.records)))
+    check("... with the traceback", bool(h.records and h.records[0].exc_info))
+
+
+t_warn_once()
+
 # ─────────────────────────────────────────────────────────────────────
 print("\n" + ("FAILURES: " + ", ".join(failures) if failures else "All checks passed."))
 sys.exit(1 if failures else 0)

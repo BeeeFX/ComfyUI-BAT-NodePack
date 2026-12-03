@@ -11,6 +11,7 @@ Pair-aware: works regardless of whether intermediate nodes changed the
 processed batch's resolution or frame count (lengths are broadcast).
 """
 
+import logging
 import math
 
 import torch
@@ -24,6 +25,11 @@ import torch.nn.functional as F
 try:
     from .bat_rescale import resize_batch as _float_resize
 except Exception:
+    # Say so: the fallback clips HDR and quantises the paste to 8-bit, so
+    # Uncrop's output would change with nothing in the log to explain it.
+    logging.getLogger("BAT").warning(
+        "[Bat_Uncrop] the float lanczos (bat_rescale) failed to import; lanczos "
+        "falls back to core's 8-bit resize", exc_info=True)
     _float_resize = None
 try:
     from comfy.utils import common_upscale as _common_upscale

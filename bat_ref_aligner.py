@@ -13,6 +13,7 @@ a single affine grid_sample.
 """
 
 import base64
+import logging
 from io import BytesIO
 
 import numpy as np
@@ -36,6 +37,9 @@ def _parse_rgb(s, default=(0.5, 0.5, 0.5)):
             return tuple(min(1.0, max(0.0, p / 255.0)) for p in parts[:3])
     except Exception:
         pass
+    # A typo used to fall back to grey with no word anywhere.
+    logging.getLogger("BAT").warning(
+        "[Bat_RefAligner] bg_color %r is not R,G,B (0-255); using mid grey", s)
     return default
 
 

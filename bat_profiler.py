@@ -82,6 +82,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("BAT.Profiler")
 
+_WARNED = set()
+
+
+def _warn_once(where):
+    """Log a profiler fault once per site. The probes stay failure-isolated
+    (nothing here may fail a prompt), but a chart that silently stays empty
+    for the rest of the session is worse than one line in the log."""
+    if where in _WARNED:
+        return
+    _WARNED.add(where)
+    logger.warning("[BAT Profiler] %s failed; its data may be missing from now on",
+                   where, exc_info=True)
+
 try:
     import psutil
 except Exception:  # pragma: no cover - psutil is a hard dep of ComfyUI in practice
@@ -827,7 +840,7 @@ class Sampler(threading.Thread):
                     elif self._pending:
                         self._pending = []
             except Exception:
-                pass
+                _warn_once("the sampler")
             self._wake.clear()
             self._wake.wait(interval)
 
@@ -1133,7 +1146,7 @@ async def _wrapped_execute(*args, **kwargs):
                   {"prompt_id": prompt_id, "client_id": run.client_id, "node": snapshot},
                   run.client_id)
         except Exception:
-            pass
+            _warn_once("recording a node")
 
 
 def _wrap_execute_async(orig):

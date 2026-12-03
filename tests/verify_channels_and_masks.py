@@ -178,6 +178,20 @@ def main():
             check(f"... {fmt}: cropped_image is plate[20:44, 10:50]",
                   torch.equal(out[4], plate[:, 20:44, 10:50, :]), str(tuple(out[4].shape)))
 
+    print("\nRef Aligner: a bad bg_color says so")
+    import logging
+    seen = []
+    h = logging.Handler()
+    h.emit = lambda r: seen.append(r.getMessage())
+    logging.getLogger("BAT").addHandler(h)
+    try:
+        got = M["bat_ref_aligner"]._parse_rgb("255,0")
+    finally:
+        logging.getLogger("BAT").removeHandler(h)
+    check("falls back to mid grey", got == (0.5, 0.5, 0.5))
+    check("... and logs why", any("bg_color" in m for m in seen), repr(seen))
+    check("a good value is still read", M["bat_ref_aligner"]._parse_rgb("255,0,51") == (1.0, 0.0, 0.2))
+
     print("\nMASK shapes other than (B,H,W)")
     torch.manual_seed(7)
     base = (torch.rand(2, 40, 56) > 0.5).float()
