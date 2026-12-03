@@ -249,7 +249,11 @@ class BatGrade:
             # Same-frame index for the mask, again clamped to its own
             # batch length (mask may be a single-frame mask used across
             # the whole batch).
-            midx = max(0, min(int(preview_frame), mask.shape[0] - 1))
+            # From idx, not preview_frame: past the end of the image batch the
+            # preview shows image frame n-1, and the render pairs that frame
+            # with mask frame min(n-1, M-1) (_broadcast_mask_to_n), not with
+            # mask frame preview_frame.
+            midx = max(0, min(idx, mask.shape[0] - 1))
             preview_mask = mask[midx:midx + 1]
             mask_u8 = (preview_mask[0].clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
             ui["input_mask"] = [_b64_png_l(mask_u8)]

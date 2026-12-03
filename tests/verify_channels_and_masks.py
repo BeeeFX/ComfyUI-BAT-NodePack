@@ -178,6 +178,20 @@ def main():
             check(f"... {fmt}: cropped_image is plate[20:44, 10:50]",
                   torch.equal(out[4], plate[:, 20:44, 10:50, :]), str(tuple(out[4].shape)))
 
+    print("\nGrade: the preview's mask frame is the one the render uses")
+    image = img(3, n=3)
+    masks = torch.stack([torch.full((40, 56), float(v)) for v in (0.0, 0.25, 0.5, 0.75, 1.0)])
+    ui = M["bat_grade"].BatGrade().grade(image, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+                                         False, False, 4, mask=masks)["ui"]
+    import base64
+    import io as _io
+    from PIL import Image as _Image
+    payload = sys.modules["batpack.bat_ui_ref"].load_ui(ui)
+    m = _Image.open(_io.BytesIO(base64.b64decode(payload["input_mask"][0])))
+    val = m.getpixel((0, 0))
+    check("preview_frame 4 on a 3-frame clip previews mask frame 2 (as rendered)",
+          abs(val - 128) <= 1, f"got grey {val}")
+
     print("\nRef Aligner: a bad bg_color says so")
     import logging
     seen = []
