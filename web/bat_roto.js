@@ -2116,7 +2116,11 @@ function buildEditor(node) {
     // bubble, so a no-op Escape reaches bat_fullscreen.js and core.
     const consume = (e) => { e.preventDefault(); e.stopPropagation(); };
     root.addEventListener("keydown", (e) => {
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        // SELECT too: after picking a view or ease, focus stays on the
+        // dropdown, and Delete / Backspace fell through to deleting the
+        // active shape (arrows and Space were taken from the dropdown too).
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
+            || e.target.tagName === "SELECT") return;
         // Ctrl/Cmd+Z = undo, Ctrl/Cmd+Shift+Z (or Ctrl+Y) = redo — the
         // editor's own, but ONLY while maximised. On the node, core's
         // ChangeTracker already has the key (a window CAPTURE listener, it

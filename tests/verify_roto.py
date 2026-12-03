@@ -198,6 +198,16 @@ def test_source_pins():
     check("every committed edit is handed to core's ChangeTracker", "coreCapture();" in rec)
     check("...but not while a reload rebuilds the history",
           src.count("quietHistory = true;") == 2)
+
+    print("\nkeys typed into the editor's dropdowns stay there")
+    check("keydown ignores a focused <select> (Delete used to delete the shape)",
+          re.search(r'root\.addEventListener\("keydown", \(e\) => \{.{0,400}?"SELECT"', src, re.S)
+          is not None)
+    vc = read("web/bat_video_combine.js")
+    check("Video Combine: keydown ignores a focused <select>",
+          re.search(r'root\.addEventListener\("keydown".{0,300}?"SELECT"', vc, re.S) is not None)
+    check("Video Combine: a focused button keeps its own Space / Enter",
+          'e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")' in vc)
     check("the ease picker is in the transport row",
           "controlsRow.append(prevBtn, playBtn, nextBtn, addKeyBtn, delKeyBtn, easeSel," in src)
 

@@ -1380,8 +1380,14 @@ function buildPlayer(node) {
 
     // ── keyboard shortcuts ────────────────────────────────────────────
     root.addEventListener("keydown", (e) => {
-        // Don't steal keystrokes that belong to a text input inside us.
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        // Don't steal keystrokes that belong to a text input or a dropdown
+        // (speed, view) inside us.
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
+            || e.target.tagName === "SELECT") return;
+        // A focused transport button answers Space / Enter itself; acting here
+        // too pressed it twice, so after clicking Play, Space did nothing
+        // (play + pause). Same guard as bat_framehold.js.
+        if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
         // An <img> preview has no timeline to step or play; only fullscreen.
         if (state.imageMode && e.key !== "f" && e.key !== "F") return;
         let handled = true;
