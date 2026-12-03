@@ -1201,12 +1201,19 @@ app.registerExtension({
 
             const self = this;
             const refreshAfterTyped = (which) => {
-                if (startInt && endInt && startInt.value > endInt.value) {
+                // end_frame -1 is the backend's "to the last frame". It used
+                // to be clamped up to 0 (a one-frame load), and while it was
+                // -1 any typed start collapsed both to 0. Show it as the last
+                // frame when the clip is known, as loading does; keep -1 and
+                // skip the ordering while it isn't.
+                const fc = self.widgets?.find(w => w.type === "BAT.TRIM")?._trim?.frameCount || 0;
+                if (endInt && endInt.value < 0) endInt.value = fc > 0 ? fc - 1 : -1;
+                const openEnd = !!endInt && endInt.value < 0;
+                if (startInt && endInt && !openEnd && startInt.value > endInt.value) {
                     if (which === "start") startInt.value = endInt.value;
                     else                   endInt.value   = startInt.value;
                 }
                 if (startInt && startInt.value < 0) startInt.value = 0;
-                if (endInt   && endInt.value   < 0) endInt.value   = 0;
                 redrawTrim(self, self.widgets?.find(w => w.name === "trim"));
                 syncPreviewRange(self);
                 debouncedFetchStart(self);

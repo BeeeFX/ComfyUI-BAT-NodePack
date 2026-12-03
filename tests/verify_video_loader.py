@@ -761,11 +761,14 @@ def test_trim_hover_js():
 
 
 def test_trim_keys_and_typing_js():
-    """The trim's window key handler.
+    """The trim's window key handler and the typed start/end callbacks.
 
     * Ctrl+, (core Settings) and Ctrl+O (Open Workflow) reached the handler as
       "," / "o" and were swallowed while one Video Loader was selected; a bare
       I / O was eaten even with the pointer nowhere near the timeline.
+    * Typing end_frame -1 ("to the last frame", the backend's default) was
+      clamped up to 0, a one-frame load; and while end was still -1 (a new
+      node before its clip is known) any typed start collapsed both to 0.
     """
     try:
         import quickjs
@@ -823,7 +826,24 @@ def test_trim_keys_and_typing_js():
             return e;
         }
     """)
-    ctx.eval("var a = makeNode();")
+    ctx.eval("""
+        var a = makeNode();
+        typed(a, "start", 10);
+        var r1 = [a.startW.value, a.endW.value];
+    """)
+    check("typed start with end still -1 (clip not known yet) keeps both",
+          ctx.eval("r1[0]") == 10 and ctx.eval("r1[1]") == -1, ctx.eval("JSON.stringify(r1)"))
+    ctx.eval("""
+        a.trim._trim.frameCount = 50;
+        typed(a, "end", 30); typed(a, "end", -1);
+        var r2 = [a.startW.value, a.endW.value];
+    """)
+    check("typed end -1 with a known clip means its last frame, not frame 0",
+          ctx.eval("r2[1]") == 49, ctx.eval("JSON.stringify(r2)"))
+    ctx.eval("typed(a, 'start', 60); var r3 = [a.startW.value, a.endW.value];")
+    check("start past end is still pulled back to end",
+          ctx.eval("r3[0]") == 49, ctx.eval("JSON.stringify(r3)"))
+
     ctx.eval("""
         a.trim._trim.frameCount = 50; a.startW.value = 5; a.endW.value = 20;
         a.trim._trim.lastTouched = "end"; a.trim._trim.hoverFrame = null;
