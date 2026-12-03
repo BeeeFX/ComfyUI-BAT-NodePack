@@ -128,6 +128,41 @@ def main():
         check("a numeric string is read as a number", st == 20 and isinstance(st, int), repr(st))
         check("an in-range value is untouched", ok == 23)
 
+    print("\nfallback: the codec values are also read from the node's prompt entry")
+    import torch
+    check("UNIQUE_ID is a hidden input", it.get("hidden", {}).get("unique_id") == "UNIQUE_ID")
+    seen_overrides = []
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(fmt, overrides):
+        seen_overrides.append(dict(overrides))
+        raise _Stop()
+
+    real = vc._resolve_widget_values
+    vc._resolve_widget_values = _capture
+    img = torch.zeros(1, 8, 8, 3)
+    prompt = {"5": {"class_type": "Bat_VideoCombine", "inputs": {
+        "images": ["2", 0], "frame_rate": 24.0, "format": "video/prores-mov",
+        "profile": "4444", "pix_fmt": "yuva444p10le", "loop_count": 3}}}
+    try:
+        for label, kw in (("nothing passed as an argument", {}),
+                          ("an argument wins over the prompt entry", {"profile": "lt"})):
+            seen_overrides.clear()
+            try:
+                vc.BatVideoCombine().combine(img, 24.0, "x", "video/prores-mov", False,
+                                             prompt=prompt, unique_id="5", **kw)
+            except _Stop:
+                pass
+            got = seen_overrides[0] if seen_overrides else {}
+            want = kw.get("profile", "4444")
+            check(f"{label}: profile {want}", got.get("profile") == want, repr(got))
+            check(f"... links, static and retired inputs are not taken from it",
+                  not ({"images", "frame_rate", "format", "loop_count"} & set(got)), repr(got))
+    finally:
+        vc._resolve_widget_values = real
+
     print("\nnothing else changed")
     face = json.loads(json.dumps(it))
     check("/object_info still lists only `audio` as optional",

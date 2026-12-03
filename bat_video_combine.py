@@ -1369,6 +1369,7 @@ class BatVideoCombine:
             "hidden": {
                 "prompt": "PROMPT",
                 "extra_pnginfo": "EXTRA_PNGINFO",
+                "unique_id": "UNIQUE_ID",
             },
         }
 
@@ -1392,7 +1393,7 @@ class BatVideoCombine:
 
     def combine(self, images, frame_rate, filename_prefix, format,
                 save_output, audio=None, prompt=None, extra_pnginfo=None,
-                loop_count=None, pingpong=None,
+                loop_count=None, pingpong=None, unique_id=None,
                 **format_widget_kwargs):
         # `loop_count` and `pingpong` were dropped from the node on 2026-08-06.
         # An API-format prompt exported from the Stable release still names
@@ -1422,6 +1423,18 @@ class BatVideoCombine:
         # crf / preset / profile / etc.; callers that don't (e.g. the API)
         # just get the defaults. `derived` widgets are then computed from
         # another widget's value — see _resolve_widget_values.
+        # Second way in for the codec values: this node's own entry in the
+        # prompt (Volt Write's approach). The executor normally hands them over
+        # through _CodecWidgetInputs, but that leans on how it looks names up;
+        # a ComfyUI change that copies `optional` into a plain dict would drop
+        # them silently again. Values that did arrive as arguments (and linked
+        # inputs, which only arrive that way) win.
+        own = ((prompt or {}).get(str(unique_id)) or {}).get("inputs") or {}
+        if own:
+            codec_names = _codec_widget_names().difference(_RETIRED_WIDGETS)
+            for name, value in own.items():
+                if name in codec_names and not isinstance(value, (list, tuple)):
+                    format_widget_kwargs.setdefault(name, value)
         widget_values = _resolve_widget_values(fmt, format_widget_kwargs)
 
         # Output path under output/ or temp/ depending on save_output.
