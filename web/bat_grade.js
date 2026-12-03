@@ -153,7 +153,7 @@ function buildPreview(node) {
 
     const inspectBar = buildInspectBar({
         node,
-        storageKey: `bat_grade_view_${node?.id ?? "_"}`,
+        storageKey: () => batNodeCacheKey(app, "bat_grade_view", node),
         hasHdr: () => !!state.sourceHdr,
         onChange: () => schedule(),
     });

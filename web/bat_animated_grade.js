@@ -344,7 +344,7 @@ function buildEditor(node) {
 
     const inspectBar = buildInspectBar({
         node,
-        storageKey: `bat_anim_grade_view_${node?.id ?? "_"}`,
+        storageKey: () => batNodeCacheKey(app, "bat_anim_grade_view", node),
         hasHdr: () => !!state.sourceHdr,
         onChange: () => { updateInspectNote(); schedulePaint(); },
     });

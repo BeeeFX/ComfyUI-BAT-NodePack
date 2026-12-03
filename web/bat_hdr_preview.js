@@ -102,8 +102,15 @@ export function imageDataToSource(imageData) {
  * codec/keyframe values positionally from widgets_values, so adding a
  * serialised widget would shift every saved workflow's offsets. State lives
  * in localStorage per node instead, the same way the preview thumbnails do.
+ *
+ * `storageKey` may be a function, and should be: the bar is built inside
+ * onNodeCreated, where node.id is not final yet (-1 on 1.58), so a key built
+ * there was the same for every node — one node's Inspect / exposure showed
+ * up on every other one. A function key is read when the state is saved, and
+ * the saved state is loaded a tick later, once the id has settled.
  */
 export function buildInspectBar({ node, storageKey, onChange, hasHdr }) {
+    const keyOf = typeof storageKey === "function" ? storageKey : () => storageKey;
     const bar = document.createElement("div");
     bar.style.cssText = `
         display:flex; align-items:center; gap:8px; padding:4px 6px;
@@ -111,7 +118,7 @@ export function buildInspectBar({ node, storageKey, onChange, hasHdr }) {
         font:11px monospace; color:#9aa; flex:0 0 auto; user-select:none;
     `;
 
-    const saved = _loadState(storageKey);
+    const saved = typeof storageKey === "function" ? {} : _loadState(storageKey);
     const state = {
         inspect: !!saved.inspect,
         exposure: Number.isFinite(saved.exposure) ? saved.exposure : 0,
@@ -172,7 +179,7 @@ export function buildInspectBar({ node, storageKey, onChange, hasHdr }) {
     }
 
     function commit() {
-        _saveState(storageKey, state);
+        _saveState(keyOf(), state);
         paintChrome();
         onChange?.();
     }
@@ -198,9 +205,24 @@ export function buildInspectBar({ node, storageKey, onChange, hasHdr }) {
 
     paintChrome();
 
+    /** Load this node's saved view state (its key is final by now). */
+    function restore() {
+        const s = _loadState(keyOf());
+        const inspect = !!s.inspect;
+        const exposure = Number.isFinite(s.exposure) ? s.exposure : 0;
+        if (inspect === state.inspect && exposure === state.exposure) return;
+        state.inspect = inspect;
+        state.exposure = exposure;
+        slider.value = String(exposure);
+        paintChrome();
+        onChange?.();
+    }
+    if (typeof storageKey === "function") setTimeout(restore, 0);
+
     return {
         el: bar,
         refresh: paintChrome,
+        restore,
         get inspect() { return state.inspect && hasHdr(); },
         // 0 EV must be exactly 1.0, not Math.pow(2, 0) rounding noise.
         get gain() { return state.exposure === 0 ? 1 : Math.pow(2, state.exposure); },
