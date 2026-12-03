@@ -248,6 +248,38 @@ def _resolve_widget_values(fmt: dict, overrides: dict) -> dict:
             )
             values[name] = spec.get("default", opts[0])
 
+    # Keep numbers inside the widget's range. The node's widgets enforce
+    # min/max; an API / Farm / Bridge prompt doesn't, and e.g. crf 99 went
+    # straight to libx264 (0-51) and failed the whole encode. Clamp and say
+    # so, as Volt Write does. A numeric string ("20") is read as a number.
+    for name, spec in widgets.items():
+        kind = spec.get("type")
+        value = values.get(name)
+        if kind not in ("INT", "FLOAT") or value is None or isinstance(value, bool):
+            continue
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                logger.warning("Bat_VideoCombine: %s=%r is not a number — using %r.",
+                               name, values[name], spec.get("default"))
+                values[name] = spec.get("default")
+                continue
+        if not isinstance(value, (int, float)):
+            continue
+        clamped = value
+        if spec.get("min") is not None:
+            clamped = max(spec["min"], clamped)
+        if spec.get("max") is not None:
+            clamped = min(spec["max"], clamped)
+        if kind == "INT":
+            clamped = int(round(clamped))
+        if clamped != values[name]:
+            if clamped != value:
+                logger.warning("Bat_VideoCombine: %s=%r is outside %s's range — using %r.",
+                               name, values[name], fmt.get("label", "format"), clamped)
+            values[name] = clamped
+
     _infer_sources(fmt, overrides, values)
 
     for target, rule in (fmt.get("derived") or {}).items():

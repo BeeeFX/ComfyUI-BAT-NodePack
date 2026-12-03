@@ -108,6 +108,26 @@ def main():
         check("a value that is really not on offer still falls back",
               vc._resolve_widget_values(ffv1, {"slices": 7}).get("slices") == "16")
 
+    print("\nout-of-range numbers are clamped, and logged")
+    if h264 is not None:
+        import logging
+        seen = []
+        hd = logging.Handler()
+        hd.emit = lambda r: seen.append(r.getMessage())
+        vc.logger.addHandler(hd)
+        try:
+            hi = vc._resolve_widget_values(h264, {"crf": 99}).get("crf")
+            lo = vc._resolve_widget_values(h264, {"crf": -5}).get("crf")
+            st = vc._resolve_widget_values(h264, {"crf": "20"}).get("crf")
+            ok = vc._resolve_widget_values(h264, {"crf": 23}).get("crf")
+        finally:
+            vc.logger.removeHandler(hd)
+        check("crf 99 on h264 becomes 51 (libx264 refuses more)", hi == 51, repr(hi))
+        check("crf -5 becomes 0", lo == 0, repr(lo))
+        check("... both are logged", sum("outside" in m for m in seen) == 2, repr(seen))
+        check("a numeric string is read as a number", st == 20 and isinstance(st, int), repr(st))
+        check("an in-range value is untouched", ok == 23)
+
     print("\nnothing else changed")
     face = json.loads(json.dumps(it))
     check("/object_info still lists only `audio` as optional",
@@ -155,7 +175,9 @@ def main():
             vc.logger.removeHandler(h)
         check("dwa_level 0 is written as 1 (OpenEXR reads 0 as its default 45)",
               levels.get(0) == 1.0, repr(levels))
-        check("... and says so", any("DWA level 0" in m for m in seen), repr(seen))
+        # Said by the range clamp (min 1) or, for a direct caller, the writer.
+        check("... and says so", any("DWA level 0" in m or "dwa_level=0" in m for m in seen),
+              repr(seen))
         check("other levels are written as asked", levels.get(1) == 1.0 and levels.get(60) == 60.0,
               repr(levels))
         check("the widget no longer offers 0", exr["widgets"]["dwa_level"].get("min") == 1)
