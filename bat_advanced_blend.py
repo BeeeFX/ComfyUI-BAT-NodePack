@@ -590,6 +590,16 @@ def _consumed_slots(prompt, unique_id):
         return None
 
 
+def _png_bytes(u8):
+    """PNG, not JPEG, for the full-resolution layers: the whole point of them
+    is the real per-pixel result, and a DCT codec would put its own texture in
+    the high frequencies, which is precisely what the artist is inspecting.
+    Fast zlib level: these are throwaway. Also used by Layered Images."""
+    buf = BytesIO()
+    Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
 def _b64_jpeg(arr_hwc: np.ndarray, max_dim: int = 384, quality: int = 82) -> str:
     im = Image.fromarray(arr_hwc, "RGB")
     if max(im.size) > max_dim:
@@ -1438,19 +1448,17 @@ try:
             # take a good fraction of a second, which would otherwise stall
             # every other websocket message the frontend is waiting on —
             # including execution progress.
-            u8 = await loop.run_in_executor(
-                None, render_region, entry, p, roi, out_w, out_h, view, amp)
+            # The PNG encode goes with it: at a 4K fullscreen region it is
+            # 0.2-1.8 s of zlib, and on the loop it stalled the same messages
+            # on every drag.
+            png = await loop.run_in_executor(
+                None, lambda: _png_bytes(render_region(entry, p, roi, out_w, out_h, view, amp)))
         except Exception as exc:
             logger.warning("full-resolution preview failed: %s", exc, exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
 
-        buf = BytesIO()
-        # PNG, not JPEG. The whole point of this layer is that it shows the real
-        # per-pixel result; a DCT codec would put its own texture in the high
-        # frequencies, which is precisely what the artist is inspecting.
-        Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
         return web.Response(
-            body=buf.getvalue(), content_type="image/png",
+            body=png, content_type="image/png",
             headers={
                 "Cache-Control": "no-store",
                 # Lets the client show "1.00:1" honestly rather than guessing.

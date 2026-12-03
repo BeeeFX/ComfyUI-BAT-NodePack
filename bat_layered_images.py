@@ -230,7 +230,7 @@ def composite(layers, settings, clamp_output=False):
 
 from . import bat_interrupt as _interrupt                  # noqa: E402
 from .bat_advanced_blend import (                          # noqa: E402
-    _chunk_frames, _compute_devices, _num, _on_device, _resize, _run_matches)
+    _chunk_frames, _compute_devices, _num, _on_device, _png_bytes, _resize, _run_matches)
 
 
 def _b64_jpeg(arr_hwc: np.ndarray, max_dim: int = PREVIEW_TILE_DIM,
@@ -700,15 +700,16 @@ try:
             # Off the event loop: a full-resolution composite of a deep stack is
             # a good fraction of a second, and blocking here would stall every
             # other websocket message including execution progress.
-            u8 = await loop.run_in_executor(
-                None, render_region, entry, settings, roi, out_w, out_h, view, clamp)
+            # The PNG encode goes with it (Advanced Blend's _png_bytes): on the
+            # loop it was another 0.2-1.8 s per 4K fullscreen request.
+            png = await loop.run_in_executor(
+                None, lambda: _png_bytes(
+                    render_region(entry, settings, roi, out_w, out_h, view, clamp)))
         except Exception as exc:
             logger.warning("full-resolution preview failed: %s", exc, exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
 
-        buf = BytesIO()
-        Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
-        return web.Response(body=buf.getvalue(), content_type="image/png",
+        return web.Response(body=png, content_type="image/png",
                             headers={"Cache-Control": "no-store"})
 
 except ImportError as _exc:    # pragma: no cover - import-time only

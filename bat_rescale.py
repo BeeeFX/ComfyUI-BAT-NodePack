@@ -1021,20 +1021,25 @@ try:
             # Off the event loop: a fit-view render of a 4K frame is a real
             # torch resample and would otherwise stall every websocket message
             # the frontend is waiting on, execution progress included.
-            u8, info = await loop.run_in_executor(
-                None, render_pair, entry, p, roi, out_w, out_h,
-                frame_index, magnify)
+            # The PNG encode too: up to 4096x8192 here, seconds of zlib that
+            # stalled the event loop (and progress) on every drag.
+            def _render():
+                u8, info = render_pair(entry, p, roi, out_w, out_h,
+                                       frame_index, magnify)
+                buf = io.BytesIO()
+                # PNG, not JPEG: the subject is per-pixel sharpness and a DCT
+                # codec puts its own texture exactly where we are looking.
+                Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
+                return buf.getvalue(), info
+
+            png, info = await loop.run_in_executor(None, _render)
         except Exception as exc:
             logger.warning("Bat_Rescale: preview render failed: %s", exc,
                            exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
 
-        buf = io.BytesIO()
-        # PNG, not JPEG: the subject is per-pixel sharpness and a DCT codec puts
-        # its own texture exactly where we are looking.
-        Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
         return web.Response(
-            body=buf.getvalue(), content_type="image/png",
+            body=png, content_type="image/png",
             headers={"Cache-Control": "no-store",
                      "X-Bat-Rescale": json.dumps(info)})
 
