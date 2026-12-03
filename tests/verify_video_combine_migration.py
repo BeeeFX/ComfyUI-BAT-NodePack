@@ -372,6 +372,27 @@ def main():
     warned = any(lvl == "warn" and "no known static" in msg for lvl, msg in logs)
     check("warns instead of guessing", warned, True)
 
+    # ── A failed /bat/video/formats fetch must not be cached for the session.
+    print("\nFormat specs fetch failing once:")
+    ctx.eval("""
+        var __realFetch = api.fetchApi, __calls = 0, __got = [];
+        api.fetchApi = function (path) {
+            __calls++;
+            if (__calls === 1) return Promise.resolve({ ok: false, status: 502,
+                json: function () { return Promise.reject(new Error("not json")); } });
+            return __realFetch(path);
+        };
+        _formatSpecsPromise = null;
+        getFormatSpecs().then(function (s) { __got.push(Object.keys(s).length); });
+    """)
+    pump(ctx)
+    ctx.eval("getFormatSpecs().then(function (s) { __got.push(Object.keys(s).length); });")
+    pump(ctx)
+    got = json.loads(ctx.eval("JSON.stringify(__got)"))
+    check("the failed fetch gives no specs", got[0] if got else None, 0)
+    check("the next request retries and gets them", (got[1] > 0) if len(got) > 1 else None, True)
+    ctx.eval("api.fetchApi = __realFetch;")
+
     print()
     if FAILURES:
         print(f"{len(FAILURES)} FAILED: {', '.join(FAILURES)}")

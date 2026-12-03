@@ -59,12 +59,20 @@ const NODE_TYPE = "Bat_VideoCombine";
 
 let _formatSpecsPromise = null;
 function getFormatSpecs() {
-    // Fetched once per session; the specs are static for a server run.
+    // Fetched once per session; the specs are static for a server run. A
+    // FAILED fetch is not cached: one miss (the page reconnecting during a
+    // server restart) used to leave every Video Combine without its codec
+    // widgets for the whole session, and saving then dropped their values
+    // from the workflow. The next node to ask retries instead.
     if (!_formatSpecsPromise) {
         _formatSpecsPromise = api.fetchApi("/bat/video/formats")
-            .then((r) => r.json())
+            .then((r) => {
+                if (r.ok === false) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+            })
             .catch((err) => {
                 console.error("[Bat_VideoCombine] could not load format specs:", err);
+                _formatSpecsPromise = null;
                 return {};
             });
     }
