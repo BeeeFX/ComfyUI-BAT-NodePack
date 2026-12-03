@@ -113,6 +113,41 @@ def main():
         paths = {vc._audio_to_pcm_path(audio, tmp) for _ in range(5)}
         check("five back-to-back audio wavs get five names", len(paths) == 5, repr(paths))
 
+    print("\nEXR DWA level")
+    try:
+        import OpenImageIO as oiio
+    except ImportError:
+        oiio = None
+        print("  skip  (no OpenImageIO)")
+    exr = formats.get("image/exr-sequence")
+    if oiio is not None and exr is not None:
+        import logging
+        seen = []
+        h = logging.Handler()
+        h.emit = lambda r: seen.append(r.getMessage())
+        vc.logger.addHandler(h)
+        levels = {}
+        try:
+            with tempfile.TemporaryDirectory(prefix="bat_vc_dwa_") as tmp:
+                for want in (0, 1, 60):
+                    vals = vc._resolve_widget_values(
+                        exr, {"compression": "dwaa", "dwa_level": want, "bit_depth": "16f"})
+                    out = os.path.join(tmp, f"l{want}", "f.%04d.exr")
+                    os.makedirs(os.path.dirname(out))
+                    vc._write_sequence_oiio(torch.rand(1, 32, 48, 3), exr, vals, out, None)
+                    first = os.path.join(os.path.dirname(out), sorted(os.listdir(os.path.dirname(out)))[0])
+                    inp = oiio.ImageInput.open(first)
+                    levels[want] = inp.spec().getattribute("openexr:dwaCompressionLevel")
+                    inp.close()
+        finally:
+            vc.logger.removeHandler(h)
+        check("dwa_level 0 is written as 1 (OpenEXR reads 0 as its default 45)",
+              levels.get(0) == 1.0, repr(levels))
+        check("... and says so", any("DWA level 0" in m for m in seen), repr(seen))
+        check("other levels are written as asked", levels.get(1) == 1.0 and levels.get(60) == 60.0,
+              repr(levels))
+        check("the widget no longer offers 0", exr["widgets"]["dwa_level"].get("min") == 1)
+
     if FAILURES:
         print(f"\n{len(FAILURES)} check(s) failed")
         return 1

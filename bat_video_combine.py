@@ -900,7 +900,15 @@ def _write_sequence_oiio(images, fmt, widget_values, output_path, metadata) -> N
             level = int(widget_values.get("dwa_level", 45))
         except (TypeError, ValueError):
             level = 45
-        compression = f"{compression}:{max(0, level)}"
+        if level < 1:
+            # OIIO reads "dwaa:0" as "no level given", i.e. the default 45, so
+            # a 0 silently became 45. There is no lossless DWA level to give
+            # instead; 1 is the least lossy one, as Volt Write does.
+            logger.warning("Bat_VideoCombine: DWA level %d isn't writable (OpenEXR "
+                           "reads 0 as its default, 45); writing level 1, the "
+                           "least lossy. Use zip/piz for lossless.", level)
+            level = 1
+        compression = f"{compression}:{level}"
 
     pbar = None
     try:
