@@ -1,0 +1,116 @@
+#!/usr/bin/env python
+"""
+Prove 🦇 Video Combine's codec widgets reach combine().
+
+    $ python tests/verify_video_combine_inputs.py
+
+The codec widgets (crf, preset, profile, bit_depth, alpha, compression, …) are
+added by web/bat_video_combine.js per format, so INPUT_TYPES never declared
+them. ComfyUI's executor keeps a non-link prompt input only when the class
+declares it (execution.get_input_data → comfy_execution.graph.get_input_info),
+so until 2026-12-03 every render silently used the JSON defaults: ProRes 4444
+came out HQ 4:2:2, a 10-bit h264 came out 8-bit.
+
+`_executor_keeps` below mirrors get_input_info's category lookup line for line
+(importing execution itself needs comfy.model_management, which a CPU-only CI
+box cannot import). The rest checks that the fix changed nothing else: the
+node's face (/object_info) and the set of inputs validation walks.
+"""
+
+import json
+import os
+import sys
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PACK = os.path.dirname(HERE)
+COMFY = os.path.dirname(os.path.dirname(PACK))
+sys.path.insert(0, COMFY)
+
+
+class _Routes:
+    def _deco(self, *a, **k):
+        def wrap(fn):
+            return fn
+        return wrap
+    get = post = put = delete = patch = _deco
+
+
+_server = types.ModuleType("server")
+_server.PromptServer = types.SimpleNamespace(
+    instance=types.SimpleNamespace(routes=_Routes(),
+                                   send_sync=lambda *a, **k: None))
+_server.web = types.SimpleNamespace(Response=object, json_response=object,
+                                    FileResponse=object)
+sys.modules.setdefault("server", _server)
+
+import importlib.util                                 # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "batpack", os.path.join(PACK, "__init__.py"),
+    submodule_search_locations=[PACK])
+batpack = importlib.util.module_from_spec(_spec)
+sys.modules["batpack"] = batpack
+_spec.loader.exec_module(batpack)
+vc = sys.modules["batpack.bat_video_combine"]
+
+FAILURES = []
+
+
+def check(name, cond, detail=""):
+    print(f"  {'ok  ' if cond else 'FAIL'} {name}{('  ' + detail) if detail and not cond else ''}")
+    if not cond:
+        FAILURES.append(name)
+
+
+def _executor_keeps(valid_inputs, name):
+    """comfy_execution.graph.get_input_info's category lookup: a constant
+    prompt input reaches the node only if this finds a category."""
+    if "required" in valid_inputs and name in valid_inputs["required"]:
+        return valid_inputs["required"][name]
+    if "optional" in valid_inputs and name in valid_inputs["optional"]:
+        return valid_inputs["optional"][name]
+    if "hidden" in valid_inputs and name in valid_inputs["hidden"]:
+        return valid_inputs["hidden"][name]
+    return None
+
+
+def main():
+    it = vc.BatVideoCombine.INPUT_TYPES()
+    formats = vc._load_formats()
+
+    print("\ncodec widgets reach combine()")
+    for label, fmt in formats.items():
+        for name in (fmt.get("widgets") or {}):
+            info = _executor_keeps(it, name)
+            check(f"{label}: {name} is kept", info is not None and len(info) >= 1)
+    for name in ("loop_count", "pingpong"):
+        check(f"retired {name} is still accepted by name", _executor_keeps(it, name) is not None)
+    check("an unknown key is still dropped", _executor_keeps(it, "no_such_widget") is None)
+    check("audio keeps its real type", _executor_keeps(it, "audio") == ("AUDIO",))
+
+    print("\nwhat the kept values do")
+    prores = formats.get("video/prores-mov")
+    if prores is not None:
+        vals = vc._resolve_widget_values(prores, {"profile": "4444"})
+        check("ProRes profile 4444 is honoured", vals.get("profile") == "4444", repr(vals))
+        check("... and derives a 4:4:4 pix_fmt", "444" in str(vals.get("pix_fmt")), repr(vals))
+
+    print("\nnothing else changed")
+    face = json.loads(json.dumps(it))
+    check("/object_info still lists only `audio` as optional",
+          list(face["optional"].keys()) == ["audio"], repr(face["optional"]))
+    check("validation walks the same keys",
+          set(it["required"]) | set(it["optional"]) ==
+          {"images", "frame_rate", "filename_prefix", "format", "save_output", "audio"})
+    check("input_order is unchanged", list(it["optional"].keys()) == ["audio"])
+
+    if FAILURES:
+        print(f"\n{len(FAILURES)} check(s) failed")
+        return 1
+    print("\nall ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

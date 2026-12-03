@@ -48,7 +48,8 @@ const NODE_TYPE = "Bat_VideoCombine";
 // changes, swap the widgets shown below "format" to match. The widget *names*
 // equal the JSON keys, so ComfyUI's graphToPrompt serialises them straight into
 // the node's inputs, where the Python combine() picks them up via
-// **format_widget_kwargs — no extra plumbing needed.
+// **format_widget_kwargs. The executor only passes inputs the class declares,
+// so the Python's `optional` dict (_CodecWidgetInputs) answers for these names.
 //
 // `derived` widgets (e.g. ProRes pix_fmt) aren't shown; they're recomputed from
 // one or more visible widgets (profile, bit_depth, alpha) so the user can't pick

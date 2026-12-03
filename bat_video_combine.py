@@ -1249,6 +1249,52 @@ def _encode(
 # ─── The node ───────────────────────────────────────────────────────────────
 
 
+# The two retired widgets combine() still accepts by name for old API prompts.
+_RETIRED_WIDGETS = ("loop_count", "pingpong")
+
+
+def _codec_widget_names() -> set:
+    """Every codec widget a format JSON declares (and every derived target),
+    plus the retired ones — the names the JS may put in a prompt."""
+    names = set(_RETIRED_WIDGETS)
+    for fmt in _load_formats().values():
+        names.update((fmt.get("widgets") or {}).keys())
+        names.update((fmt.get("derived") or {}).keys())
+    return names
+
+
+class _CodecWidgetInputs(dict):
+    """The node's `optional` inputs, answering for the codec widgets as well.
+
+    The codec widgets (crf, preset, profile, bit_depth, alpha, …) are added by
+    the JS per format, so INPUT_TYPES never declared them — and ComfyUI's
+    executor drops every prompt input the class does not declare
+    (execution.get_input_data keeps a non-link value only when get_input_info
+    finds a category for it). So every render used the JSON defaults whatever
+    the node showed: ProRes 4444 came out HQ 4:2:2, a 10-bit h264 came out
+    8-bit, EXR compression and DWA level were ignored.
+
+    Only the known names answer, so a stray key in an API prompt is still
+    dropped. Validation walks the real keys only, and /object_info serialises
+    the real items only, so the node's face and validation do not change.
+    Same idea as bat_vace_batch._FlexibleOptional, narrowed to a fixed list.
+    """
+
+    def __init__(self, base):
+        super().__init__(base)
+        self._extra = _codec_widget_names()
+
+    def __contains__(self, key):
+        return super().__contains__(key) or key in self._extra
+
+    def __getitem__(self, key):
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        if key in self._extra:
+            return ("*",)
+        raise KeyError(key)
+
+
 class BatVideoCombine:
     """Encode an IMAGE batch to a video file and preview it on the node."""
 
@@ -1266,9 +1312,9 @@ class BatVideoCombine:
                 "format":          (_format_choices(), {"default": "video/h264-mp4"}),
                 "save_output":     ("BOOLEAN", {"default": True}),
             },
-            "optional": {
+            "optional": _CodecWidgetInputs({
                 "audio": ("AUDIO",),
-            },
+            }),
             "hidden": {
                 "prompt": "PROMPT",
                 "extra_pnginfo": "EXTRA_PNGINFO",
