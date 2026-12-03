@@ -61,7 +61,7 @@ sys.modules["batpack"] = batpack
 _spec.loader.exec_module(batpack)
 M = {name: sys.modules[f"batpack.{name}"] for name in (
     "bat_crop", "bat_animated_crop", "bat_ref_aligner", "bat_grade",
-    "bat_animated_grade", "bat_roto", "bat_uncrop")}
+    "bat_animated_grade", "bat_roto", "bat_uncrop", "bat_points_editor")}
 
 FAILURES = []
 
@@ -166,6 +166,17 @@ def main():
         check("... comes out RGB", out[0].shape[-1] == 3)
     same = unc.uncrop(cropped, info, "stretch", "bilinear", 0)[0]
     check("matching channels: Uncrop round-trips exactly", torch.equal(same, rgb_plate))
+
+    print("\nPoints Editor: cropped_image is the bbox in both bbox formats")
+    pe = M["bat_points_editor"].BatPointsEditor()
+    plate = img(3, n=1, h=64, w=80)
+    box = json.dumps([{"startX": 10, "startY": 20, "endX": 50, "endY": 44}])
+    for fmt in ("xyxy", "xywh"):
+        out = runs(f"Points Editor {fmt}", lambda fmt=fmt: pe.pointdata(
+            "", "", 80, 64, '[{"x": 30, "y": 30}]', "[]", False, box, fmt, plate)["result"])
+        if out is not None:
+            check(f"... {fmt}: cropped_image is plate[20:44, 10:50]",
+                  torch.equal(out[4], plate[:, 20:44, 10:50, :]), str(tuple(out[4].shape)))
 
     print("\nMASK shapes other than (B,H,W)")
     torch.manual_seed(7)

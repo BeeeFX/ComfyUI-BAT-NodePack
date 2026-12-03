@@ -151,7 +151,10 @@ to 1024 on the longest side; original image dimensions are kept.
         mask_tensor = mask_tensor.unsqueeze(0).float().cpu()
 
         if bg_image is not None and len(valid_bboxes) > 0:
-            x_min, y_min, x_max, y_max = bboxes[0]
+            # valid_bboxes, not bboxes: with bbox_format "xywh" bboxes holds
+            # (x, y, w, h), which sliced [y:h, x:w] — the wrong region, often
+            # empty.
+            x_min, y_min, x_max, y_max = valid_bboxes[0]
             cropped_image = bg_image[:, y_min:y_max, x_min:x_max, :]
         elif bg_image is not None:
             cropped_image = bg_image
