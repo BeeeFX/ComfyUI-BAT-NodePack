@@ -65,6 +65,7 @@ from .bat_crop import (
     _GRID_PAD,
     _broadcast_mask_to_n,
     _extract_axis_aligned,
+    _mask_batch,
     _make_crop_grid,
     _rotated_rect_mask,
     _snap,
@@ -393,6 +394,7 @@ class BatAnimatedCrop:
     def crop(self, image, state, snap_to, aspect_lock, aspect_ratio,
              constrain_to_canvas=True, outside_fill="black", mask=None):
         n, H, W, c = image.shape
+        mask = _mask_batch(mask)
         device = image.device
         dtype = image.dtype
 

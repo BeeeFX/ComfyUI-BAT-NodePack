@@ -20,6 +20,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
+from .bat_crop import _mask_batch
 from .bat_ui_ref import stash_ui
 
 
@@ -138,7 +139,7 @@ class RefAligner:
         # Reference alpha: explicit MASK input wins, else the reference's own
         # 4th channel if present, else fully opaque.
         if mask is not None:
-            m = _first(mask).to(dtype)            # (1,mh,mw)
+            m = _first(_mask_batch(mask)).to(dtype)            # (1,mh,mw)
             alpha_src = m.unsqueeze(1)            # (1,1,mh,mw)
             if alpha_src.shape[-2:] != (rh, rw):
                 alpha_src = F.interpolate(alpha_src, size=(rh, rw),

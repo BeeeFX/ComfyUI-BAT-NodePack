@@ -44,6 +44,7 @@ from .bat_hdr_preview import hdr_tile
 from .bat_ui_ref import stash_ui
 
 # Re-use the grade math from the static node so the two stay in lockstep.
+from .bat_crop import _mask_batch
 from .bat_grade import LIFT_MODES, _apply_grade
 
 logger = logging.getLogger("[Bat_AnimatedGrade]")
@@ -205,6 +206,7 @@ class BatAnimatedGrade:
 
     def grade(self, image, state, mask=None, lift_mode="nuke"):
         n, H, W, _ = image.shape
+        mask = _mask_batch(mask)
         try:
             doc = json.loads(state) if state else {}
         except (TypeError, ValueError):

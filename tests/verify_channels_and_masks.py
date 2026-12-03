@@ -13,6 +13,8 @@ removers give (B,H,W,4), a few give (B,H,W,1), and some masks arrive as a bare
   0.45 env) refuses `Image.fromarray(arr, "RGB")` for a 4- or 1-channel array,
   where older Pillow quietly scrambled the thumbnail — so this broke with the
   0.45 upgrade even though the crop / grade maths handle any channel count.
+* (H,W) or (B,H,W,1) MASK: read as (B,H,W), H became the batch size and the
+  resize further down failed ("size shape must match input shape").
 
 Runs on CPU, no server.
 """
@@ -126,6 +128,19 @@ def main():
     out = runs("Grade keeps the channel count", lambda: grade(img(4))["result"][0])
     if out is not None:
         check("... (4 in, 4 out)", out.shape[-1] == 4, str(tuple(out.shape)))
+
+    print("\nMASK shapes other than (B,H,W)")
+    torch.manual_seed(7)
+    base = (torch.rand(2, 40, 56) > 0.5).float()
+    shapes = {"(H,W)": base[0], "(B,H,W,1)": base.unsqueeze(-1), "(B,1,H,W)": base.unsqueeze(1)}
+    for label, fn in NODES:
+        want = fn(img(3), mask=base)["result"]
+        for sname, m in shapes.items():
+            got = runs(f"{label}: {sname} mask", lambda fn=fn, m=m: fn(img(3), mask=m)["result"])
+            if got is not None and sname != "(H,W)":
+                check(f"... {sname} gives the same output as (B,H,W)",
+                      all(torch.equal(a, b) for a, b in zip(got, want)
+                          if isinstance(a, torch.Tensor)))
 
     if FAILURES:
         print(f"\n{len(FAILURES)} check(s) failed")

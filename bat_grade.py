@@ -35,7 +35,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from .bat_crop import _broadcast_mask_to_n
+from .bat_crop import _broadcast_mask_to_n, _mask_batch
 from .bat_hdr_preview import hdr_tile
 from .bat_ui_ref import stash_ui
 
@@ -205,6 +205,7 @@ class BatGrade:
     def grade(self, image, blackpoint, whitepoint, lift, gain, multiply,
               offset, gamma, clamp_white, clamp_black, preview_frame=0, mask=None,
               lift_mode="nuke"):
+        mask = _mask_batch(mask)
         out = _apply_grade(
             image=image,
             mask=mask,

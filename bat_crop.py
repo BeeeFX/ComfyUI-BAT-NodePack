@@ -152,6 +152,19 @@ def _extract_axis_aligned(image_1hwc_or_nhwc, x, y, w, h, fill):
     return cropped.contiguous()
 
 
+def _mask_batch(mask):
+    """A MASK as (M,H,W). Some nodes emit a bare (H,W) mask, or (M,H,W,1) /
+    (M,1,H,W); read as (M,H,W) those took H as the batch size and failed
+    further down. Same normalisation as bat_merge_mattes._as_batch."""
+    if mask is None:
+        return None
+    if mask.dim() == 2:
+        return mask.unsqueeze(0)
+    if mask.dim() == 4:
+        return mask[..., 0] if mask.shape[-1] == 1 else mask[:, 0]
+    return mask
+
+
 def _broadcast_mask_to_n(mask, n):
     """Bring a (M,H,W) mask up/down to (n,H,W) by repeat-or-truncate."""
     if mask.shape[0] == n:
@@ -333,6 +346,7 @@ class BatCrop:
              snap_to, aspect_lock, aspect_ratio,
              constrain_to_canvas=True, outside_fill="black", mask=None):
         n, H, W, c = image.shape
+        mask = _mask_batch(mask)
         # x/y can sit anywhere when angle != 0 (rect rotates about its centre,
         # which may swing the corners outside the image — that's fine, those
         # samples just read as zero from grid_sample's zero-padding). Clamp w/h
