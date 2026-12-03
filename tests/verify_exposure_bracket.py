@@ -442,6 +442,21 @@ def main():
     if "bat_ui" not in mres["ui"] or not mui or "pass_tiles" not in mui:
         failures.append(("merge ui stashed and resolvable", str(list(mres["ui"]))))
 
+    # A pass wired beyond the bracket's stop count is ignored, and now says so.
+    import logging
+    seen = []
+    h = logging.Handler()
+    h.emit = lambda r: seen.append(r.getMessage())
+    m.logger.addHandler(h)
+    try:
+        passes = {f"hdr_{i + 1}": pipe["plate_lin"] * 2.0 ** ev for i, ev in enumerate(pipe["stops"])}
+        passes[f"hdr_{len(pipe['stops']) + 1}"] = pipe["plate_lin"]
+        m.BatExposureMerge().merge(pipe, "auto", 0.2, "auto", **passes)
+    finally:
+        m.logger.removeHandler(h)
+    if not any(f"hdr_{len(pipe['stops']) + 1} connected" in t for t in seen):
+        failures.append(("an hdr_N past the stop count is reported", repr(seen)))
+
     print(f"{n_align} merge configurations x {len(MODES)} transfer modes")
     print("  (residual = worst error as a fraction of its allowance; "
           "1.00 would be exactly at tolerance)")
