@@ -65,6 +65,15 @@ function roiToScreen(roi, view, sw, sh) {
 }
 
 /** Raw RGB bytes from /bat/despill/view -> ImageBitmap (lossless; PNG cost 84 ms a frame). */
+// A key typed into a text field, a dropdown or a contenteditable anywhere on
+// the page is not ours, even with the pointer resting over the viewer: the
+// window listener below used to take the arrows (caret) and B from them.
+function typingInField(e) {
+    const el = e?.target;
+    const tag = el?.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!el?.isContentEditable;
+}
+
 async function rgbToBitmap(buf, w, h) {
     const rgb = new Uint8Array(buf);
     if (!w || !h || rgb.length !== w * h * 3) throw new Error(`bad frame (${rgb.length} bytes for ${w}x${h})`);
@@ -241,7 +250,7 @@ class DespillViewer {
         c.addEventListener("pointerenter", () => { this.hover = true; });
         c.addEventListener("pointerleave", () => { this.hover = false; });
         this.onKey = (e) => {
-            if (!this.hover || !this.run) return;
+            if (!this.hover || !this.run || typingInField(e)) return;
             if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                 e.preventDefault(); e.stopPropagation();
                 this.frame = Math.max(0, Math.min(this.run.count - 1, this.frame + (e.key === "ArrowRight" ? 1 : -1)));

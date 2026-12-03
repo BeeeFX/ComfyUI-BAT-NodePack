@@ -139,6 +139,16 @@ check("zoomed region covers the stage", scr[0] <= 0 and scr[1] <= 0 and scr[0] +
 body = grab("rgbToBitmap").replace("async function", "function").replace(
     "return createImageBitmap(new ImageData(rgba, w, h));", "return Array.from(rgba);")
 ctx.eval(body)
+ctx.eval(grab("typingInField"))
+check("viewer keys skip a focused text field / dropdown / contenteditable",
+      all(J(f"typingInField({{ target: {t} }})") for t in
+          ('{tagName: "INPUT"}', '{tagName: "TEXTAREA"}', '{tagName: "SELECT"}',
+           '{tagName: "DIV", isContentEditable: true}')))
+check("... but not the canvas or the page body",
+      not any(J(f"typingInField({{ target: {t} }})") for t in
+              ('{tagName: "CANVAS"}', '{tagName: "BODY"}')))
+check("the window key handler asks typingInField first",
+      "if (!this.hover || !this.run || typingInField(e)) return;" in SRC)
 check("raw RGB -> opaque RGBA", J("rgbToBitmap(new Uint8Array([1,2,3,250,251,252]).buffer,2,1)") == [1, 2, 3, 255, 250, 251, 252, 255])
 
 print()
