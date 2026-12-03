@@ -13,6 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 exr = ["OpenImageIO"]
+pose = ["onnxruntime"]
 sec = [
     "transformers>=4.40.0",
     "safetensors>=0.4.0",

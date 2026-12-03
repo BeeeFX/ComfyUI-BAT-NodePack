@@ -22,6 +22,12 @@
 #                 OpenCV/imageio, which clip EXR to 8 bits (and OpenCV 5 wheels
 #                 cannot read EXR at all). `pip install OpenImageIO`
 #
+# Optional, for 🦇 Pose:
+#
+#   onnxruntime-gpu   runs the pose models on the GPU (or `onnxruntime`, CPU
+#                     only). Without it the pack loads and 🦇 Pose says what to
+#                     install when it runs. `pip install onnxruntime-gpu`
+#
 # The entries below are for the SeC segmenter
 # (bat_sec_segmenter.py + the vendored stack in bat_sec/) ONLY.
 #
