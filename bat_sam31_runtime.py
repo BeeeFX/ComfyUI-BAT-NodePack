@@ -191,7 +191,12 @@ class EncodedFrame:
 
     def __init__(self, net, frame_hwc, device, dtype):
         self.height, self.width = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
-        self.frame_hwc = frame_hwc.detach().float().cpu()   # kept for text-mask refinement
+        # Kept for text-mask refinement. clone(): RUNS.frame() hands us a view
+        # into the run's whole IMAGE batch, and on a float32 CPU batch
+        # .float().cpu() are no-ops, so the view pinned the entire upstream
+        # batch (≈30 GB for 300 4K frames) for as long as ENCODED held it —
+        # after ComfyUI had dropped it and /info reported it gone.
+        self.frame_hwc = frame_hwc.detach().float().cpu().clone()
         self.image = to_sam_input(frame_hwc.unsqueeze(0), device, dtype)
         self.device, self.dtype = device, dtype
         bb = net.detector.backbone["vision_backbone"]
