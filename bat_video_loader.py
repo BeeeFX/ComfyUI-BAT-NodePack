@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections import OrderedDict
 from typing import Optional, Tuple
@@ -411,8 +412,12 @@ def _iter_ffmpeg_rgba(path: str, start: int, end: int, stride: int,
             "-pix_fmt", pix_out, "-frames:v", str(wanted),
             "-f", "rawvideo", "-fps_mode", "passthrough", "-"]
 
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+    # stderr to a temp file, not a pipe: it was only read after the last
+    # frame, so a damaged clip that logs more than a pipe buffer (~64 KB of
+    # decode errors) blocked ffmpeg on stderr while we blocked on stdout — a
+    # hang Cancel could not break, since the interrupt poll runs per frame.
+    errf = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errf)
     try:
         while True:
             # readinto a fresh bytearray rather than read(): `bytes` is
@@ -443,13 +448,15 @@ def _iter_ffmpeg_rgba(path: str, start: int, end: int, stride: int,
             pass
         if proc.poll() is None:
             proc.kill()
+        proc.wait()
         err = b""
         try:
-            err = proc.stderr.read() or b""
-            proc.stderr.close()
+            errf.seek(0)
+            err = errf.read() or b""
         except Exception:
             pass
-        proc.wait()
+        finally:
+            errf.close()
         if err.strip():
             text = err.decode("utf-8", "replace").strip()
             logger.debug("[Bat_VideoLoader] ffmpeg: %s", text)

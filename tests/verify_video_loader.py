@@ -866,6 +866,40 @@ def test_trim_keys_and_typing_js():
           str(ctx.eval("a.endW.value")))
 
 
+def test_stderr_flood(tmp):
+    """ffmpeg writing a lot to stderr must not deadlock the deep decode.
+
+    stderr used to be a pipe read only after the last frame, so a clip that
+    logs more than a pipe buffer of decode errors blocked ffmpeg on stderr
+    while the loader blocked on stdout. A stand-in "ffmpeg" writes 512 KB of
+    errors first, then three tiny frames; the run is bounded by a timeout.
+    """
+    import threading
+    fake = os.path.join(tmp, "noisy_ffmpeg.py")
+    with open(fake, "w") as fh:
+        fh.write(f"#!{sys.executable}\n"
+                 "import sys\n"
+                 "for _ in range(512): sys.stderr.write('e' * 1023 + '\\n')\n"
+                 "sys.stderr.flush()\n"
+                 "sys.stdout.buffer.write(bytes(4 * 2 * 4 * 3))\n")
+    os.chmod(fake, 0o755)
+    real = vl.ffmpeg_exe
+    vl.ffmpeg_exe = lambda: fake
+    out, errbox = [], []
+    try:
+        t = threading.Thread(target=lambda: out.extend(vl._iter_ffmpeg_rgba(
+            "unused.mov", 0, 2, 1, {"bit_depth": 8, "width": 4, "height": 2}, errbox)),
+            daemon=True)
+        t.start()
+        t.join(30)
+        check("a 512 KB stderr flood does not hang the decode", not t.is_alive())
+        check("... the frames still arrive", len(out) == 3, str(len(out)))
+        check("... and ffmpeg's message is still handed back",
+              bool(errbox) and len(errbox[0]) > 500_000, str(len(errbox[0]) if errbox else 0))
+    finally:
+        vl.ffmpeg_exe = real
+
+
 def test_banner_parser():
     cases = [
         # (banner line, pix_fmt, alpha, depth)
@@ -960,6 +994,7 @@ if __name__ == "__main__":
         test_progress_and_cancel(clip)
         test_bit_depth_and_alpha(tmp)
         test_rotated_deep(tmp)
+        test_stderr_flood(tmp)
         test_audio_gating(tmp)
         test_cache(clip, tmp)
         # Last: it mutates the clip's mtime/size.
