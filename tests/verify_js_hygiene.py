@@ -55,7 +55,8 @@ def main():
                 body = " ".join(lines[i - 1:i + 3])
                 if re.search(r"orig\?*\.call\(this, v\)", body):
                     fixed_arity.append(f"{rel}:{i}: {line.strip()[:100]}")
-            if re.search(r"\bgraph\.links\[", line):
+            if (re.search(r"\bgraph\.links\??\.?\[", line)
+                    and "getLink" not in line):
                 links.append(f"{rel}:{i}: {line.strip()[:100]}")
 
     print(f"\n{len(files)} files under web/")

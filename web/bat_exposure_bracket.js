@@ -152,10 +152,13 @@ function syncBracketOutputs(node) {
     }
 }
 
-/** litegraph has moved links between a plain object and a Map; accept both. */
+/** litegraph has moved links between a plain object and a Map; accept both.
+ *  The public accessor first: since 1.49 the links live in a Map behind
+ *  graph.getLink(), `graph.links[id]` only answers through a compatibility
+ *  proxy that is slated to go, and `_links` no longer exists. */
 function getLink(graph, id) {
     if (id == null || !graph) return null;
-    return graph.links?.[id] ?? graph._links?.get?.(id) ?? null;
+    return graph.getLink?.(id) ?? graph.links?.get?.(id) ?? graph.links?.[id] ?? null;
 }
 
 /**
