@@ -34,7 +34,7 @@ import { addBatDOMWidget, refreshBatLayout } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_points_editor/utility.js";
 import {
-    batTrack, registerCleanup, isNodeAlive, batNodeCacheKey,
+    batTrack, registerCleanup, isNodeAlive, batNodeCacheKey, batCacheSet,
     batReplayLastExecution, batPreviewWillReplay,
 } from "./bat_lifecycle.js";
 import {
@@ -240,7 +240,10 @@ function trimPrompt(output, ids) {
 
 function plateKey(node) { return batNodeCacheKey(app, "bat_sam31_plate", node); }
 function savePlate(node, data) {
-    try { localStorage.setItem(plateKey(node), JSON.stringify(data)); } catch (_) { /* quota */ }
+    // Through the pack's budgeted cache, like every other editor's thumbnail:
+    // a bare setItem grew without limit (~100 KB per node per workflow), and
+    // a full quota makes ComfyUI evict the artist's unsaved workflow drafts.
+    try { batCacheSet(plateKey(node), JSON.stringify(data)); } catch (_) { /* quota */ }
 }
 function loadSavedPlate(node) {
     try { return JSON.parse(localStorage.getItem(plateKey(node)) || "null"); } catch (_) { return null; }
