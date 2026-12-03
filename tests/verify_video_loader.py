@@ -900,6 +900,59 @@ def test_stderr_flood(tmp):
         vl.ffmpeg_exe = real
 
 
+_PEAK_CHILD = r"""
+import importlib.util, os, resource, sys, time, types
+import numpy as np
+pack = sys.argv[1]
+srv = types.ModuleType("server")
+srv.web = types.SimpleNamespace()
+srv.PromptServer = types.SimpleNamespace(instance=types.SimpleNamespace(
+    routes=types.SimpleNamespace(get=lambda p: (lambda f: f))))
+sys.modules["server"] = srv
+spec = importlib.util.spec_from_file_location("bvl", os.path.join(pack, "bat_video_loader.py"))
+vl = importlib.util.module_from_spec(spec); spec.loader.exec_module(vl)
+n, h, w = 12, 1080, 1920
+clip = np.full((n, h, w, 3), 200, dtype=np.uint8)
+vl.load_frames = lambda *a, **k: clip
+vl.probe_ffmpeg = lambda p: None
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+t = time.perf_counter()
+images, mask, meta = vl.load_batch("x.mp4", 0, n - 1, 1, want_progress=False)
+dt = time.perf_counter() - t
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print((after - before) * 1024 / images.nbytes, dt, float(images[0, 0, 0, 0]))
+"""
+
+
+def test_8bit_peak():
+    """An 8-bit movie load converts uint8 -> float frame by frame.
+
+    A single div over the whole clip made torch build a full-clip float
+    temporary, so the load peaked near 1.8x its float size (+4.5 GB on 48
+    frames of 4K). Measured in a child process with ru_maxrss: the extra
+    over the start should be the float batch plus its mask (~1.33x), not that
+    plus a full-clip float temporary (~2.0x).
+    """
+    r = subprocess.run([sys.executable, "-c", _PEAK_CHILD, PACK],
+                       capture_output=True, text=True, timeout=300)
+    try:
+        ratio, dt, px = (float(v) for v in r.stdout.split()[-3:])
+    except ValueError:
+        check("8-bit peak measured", False, (r.stdout + r.stderr)[-400:])
+        return
+    check("8-bit load peak is the batch, not the batch twice",
+          ratio < 1.5, f"{ratio:.2f}x the float batch ({dt:.2f} s)")
+    check("... same values (200/255)", abs(px - 200 / 255) < 1e-7, str(px))
+    torch.manual_seed(0)
+    src = torch.randint(0, 256, (3, 5, 7, 3), dtype=torch.uint8)
+    whole = torch.empty(src.shape, dtype=torch.float32)
+    torch.div(src, 255.0, out=whole)
+    per = torch.empty(src.shape, dtype=torch.float32)
+    for i in range(src.shape[0]):
+        per[i].copy_(src[i]).div_(255.0)
+    check("per-frame copy + div is bit-identical to the whole-clip div", torch.equal(whole, per))
+
+
 def test_banner_parser():
     cases = [
         # (banner line, pix_fmt, alpha, depth)
@@ -985,6 +1038,7 @@ if __name__ == "__main__":
                   "(install decord, opencv-python, or torchvision)")
             sys.exit(1)
         test_banner_parser()
+        test_8bit_peak()
         test_trim_hover_js()
         test_trim_keys_and_typing_js()
         test_trim(clip)

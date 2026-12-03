@@ -769,7 +769,13 @@ def load_batch(path: str, start: int, end: int, stride: int = 1,
         src = torch.from_numpy(np.ascontiguousarray(frames))
         del frames
         images = torch.empty(src.shape, dtype=torch.float32)
-        torch.div(src, 255.0, out=images)
+        # Frame by frame, in place: a uint8 -> float32 div over the whole clip
+        # makes torch build a full-clip float temporary first, so an ordinary
+        # 8-bit plate peaked at about 2x its float size (+4.5 GB on 48 frames
+        # of 4K). copy_ then div_ into the batch needs no temporary at all,
+        # gives bit-identical values and is slightly faster.
+        for i in range(src.shape[0]):
+            images[i].copy_(src[i]).div_(255.0)
         del src
         mask = torch.zeros(images.shape[:3], dtype=torch.float32)
         meta["backend"] = "8-bit"
