@@ -582,6 +582,56 @@ def test_scan(root, node):
               (i["kind"], i["layers"], i["width"]), ("EXR", 3, W))
 
 
+def test_summary_on_load():
+    """Every Loader in a workflow gets its summary line on load.
+
+    onConfigure used to go through one module-wide debounce, so each node's
+    call cancelled the previous node's: only the last Loader scanned, the rest
+    stayed blank until their path was edited. Runs web/bat_loader.js under
+    quickjs with a recording fetch and a manual timer queue.
+    """
+    try:
+        import quickjs
+    except ImportError:
+        print("  SKIP summary on load — pip install quickjs to run it")
+        return
+    import re
+    sys.path.insert(0, HERE)
+    from _harness import auto_stub_js, strip_modules
+    src = open(os.path.join(PACK, "web", "bat_loader.js"), encoding="utf-8").read()
+    ctx = quickjs.Context()
+    ctx.eval(auto_stub_js(src))
+    ctx.eval("""
+        var ext = null, timers = new Map(), nextId = 1, fetched = [];
+        var app = { registerExtension(e) { ext = e; } };
+        var api = { apiURL(u) { return u; } };
+        function setTimeout(f) { timers.set(nextId, f); return nextId++; }
+        function clearTimeout(id) { timers.delete(id); }
+        function fetch(url) {
+            fetched.push(url);
+            return Promise.resolve({ json: () => Promise.resolve(
+                { ok: true, kind: "still", frames: 1, width: 4, height: 4 }) });
+        }
+    """)
+    ctx.eval(strip_modules(src))
+    ctx.eval("""
+        var proto = {};
+        ext.beforeRegisterNodeDef({ prototype: proto }, { name: "Bat_Loader" });
+        var nodes = [1, 2, 3].map(i => ({ widgets: [{ name: "path", value: "/plates/p" + i + ".png" }],
+                                          setDirtyCanvas() {} }));
+        nodes.forEach(n => proto.onConfigure.call(n, {}));
+        while (timers.size) {
+            var [id, f] = timers.entries().next().value; timers.delete(id); f();
+        }
+    """)
+    while ctx.execute_pending_job():
+        pass
+    check("each of three Loaders scans its own path on load",
+          ctx.eval("fetched.length"), 3)
+    check("... and each gets its summary",
+          ctx.eval("nodes.filter(n => n._batScan && n._batScan.ok).length"), 3)
+
+
 def main():
     print("BAT Loader verification" + ("" if HAVE_OIIO else "  (no OpenImageIO — EXR tests skip)"))
     root = tempfile.mkdtemp(prefix="bat_loader_")
@@ -600,6 +650,7 @@ def main():
         test_frame_picker(root)
         test_frame_picker_exr(root)
         test_scan(root, node)
+        test_summary_on_load()
         test_is_changed(root, node)     # last: it mutates the material
     finally:
         shutil.rmtree(root, ignore_errors=True)
