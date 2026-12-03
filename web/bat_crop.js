@@ -78,7 +78,7 @@ function makeEditor(node) {
         const w = W(n);
         if (!w) return;
         w.value = v;
-        try { w.callback?.call(w, v); } catch (_) {}
+        try { w.callback?.call(w, v); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
     };
 

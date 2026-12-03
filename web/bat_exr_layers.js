@@ -54,8 +54,8 @@ function setLayerName(node, value) {
     w.value = value;
     // Assigning .value fires nothing. Anything listening the way the rest of
     // the frontend does never hears a value picked from a menu, so announce it.
-    try { w.callback?.(value, app.canvas, node); } catch (_) {}
-    try { node.onWidgetChanged?.(w.name, value, old, w); } catch (_) {}
+    try { w.callback?.(value, app.canvas, node); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
+    try { node.onWidgetChanged?.(w.name, value, old, w); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
     node.setDirtyCanvas(true, true);
 }
 

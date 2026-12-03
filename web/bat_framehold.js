@@ -564,7 +564,7 @@ function writeSpec(node, value) {
     // Both renderers: the callback is what the Vue widget and litegraph agree
     // on for "the artist changed this", and it is what any other extension
     // hooked to the widget is listening for.
-    try { w.callback?.call(w, value); } catch (_) {}
+    try { w.callback?.call(w, value); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
     node.setDirtyCanvas?.(true, true);
     render(node);
 }
@@ -887,7 +887,7 @@ function install(node) {
     if (w) {
         const orig = w.callback;
         w.callback = function (v) {
-            try { orig?.apply(this, arguments); } catch (_) {}
+            try { orig?.apply(this, arguments); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
             if (!isNodeAlive(node)) return;
             st.parsedFor = null;
             render(node);

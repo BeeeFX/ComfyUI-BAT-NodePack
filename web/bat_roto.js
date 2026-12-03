@@ -666,7 +666,7 @@ function buildEditor(node) {
         const w = W("state");
         if (!w) return;
         w.value = JSON.stringify(s);
-        try { w.callback?.call(w, w.value); } catch (_) {}
+        try { w.callback?.call(w, w.value); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
     };
     const readStateWidget = () => {

@@ -293,7 +293,7 @@ function watchShowAdvanced(node, onChange) {
             get() { return desc.get.call(this); },
             set(v) {
                 desc.set.call(this, v);
-                try { onChange(); } catch (_) {}
+                try { onChange(); } catch (e) { console.error("[Bat_AdvancedBlend] showAdvanced change failed:", e); }
             },
         });
     } catch (_) { /* non-configurable: keep the frontend's behaviour as-is */ }
@@ -1364,8 +1364,8 @@ function buildPreview(node) {
             const orig = wd.callback;
             // Numeric widgets fire this continuously through a drag, which is
             // exactly when the draft tier earns its keep.
-            wd.callback = function (v) {
-                try { orig?.call(this, v); } catch (_) {}
+            wd.callback = function (v, ...rest) {
+                try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                 schedule(true);
             };
         }
@@ -1377,8 +1377,8 @@ function buildPreview(node) {
             const wd = W(name);
             if (!wd) continue;
             const orig = wd.callback;
-            wd.callback = function (v) {
-                try { orig?.call(this, v); } catch (_) {}
+            wd.callback = function (v, ...rest) {
+                try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                 state.needsRun = true;
                 paintBadge();
             };

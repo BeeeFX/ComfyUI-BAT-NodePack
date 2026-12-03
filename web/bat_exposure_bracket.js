@@ -1142,8 +1142,8 @@ app.registerExtension({
                     const w = this.widgets?.find((x) => x.name === name);
                     if (!w) continue;
                     const orig = w.callback;
-                    w.callback = function (v) {
-                        try { orig?.call(this, v); } catch (_) {}
+                    w.callback = function (v, ...rest) {
+                        try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                         if (name !== "plate_gamma_mode") syncBracketOutputs(self);
                         self._batBracketRepaint?.();
                     };
@@ -1158,8 +1158,8 @@ app.registerExtension({
                     const w = this.widgets?.find((x) => x.name === "preview_frame");
                     if (w) {
                         const orig = w.callback;
-                        w.callback = function (v) {
-                            try { orig?.call(this, v); } catch (_) {}
+                        w.callback = function (v, ...rest) {
+                            try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                             self._batBracketNeedsRun?.();
                         };
                     }
@@ -1218,8 +1218,8 @@ app.registerExtension({
                     const w = this.widgets?.find((x) => x.name === name);
                     if (!w) continue;
                     const orig = w.callback;
-                    w.callback = function (v) {
-                        try { orig?.call(this, v); } catch (_) {}
+                    w.callback = function (v, ...rest) {
+                        try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                         self._batMergeRepaint?.();
                     };
                 }

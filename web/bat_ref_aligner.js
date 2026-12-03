@@ -322,8 +322,8 @@ app.registerExtension({
                 const w = this.widgets.find(x => x.name === name);
                 if (w) {
                     const orig = w.callback;
-                    w.callback = function (v) {
-                        try { orig?.call(this, v); } catch (e) { /* ignore */ }
+                    w.callback = function (v, ...rest) {
+                        try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                         self._batRef?.render();
                     };
                 }
