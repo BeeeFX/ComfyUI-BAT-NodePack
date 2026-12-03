@@ -489,7 +489,9 @@ api.addEventListener("bat.profiler.run", (ev) => {
     for (const rec of d.nodes || []) {
       let title = null;
       try {
-        title = app.graph?.getNodeById?.(Number(rec.display_node))?.title || null;
+        // resolveNode, not getNodeById(Number(...)): a node inside a
+        // subgraph has an id like "12:4", and Number("12:4") is NaN.
+        title = resolveNode(rec)?.node?.title || null;
       } catch (e) { /* ignore */ }
       store.upsertNode(run.prompt_id, rec, title);
     }
@@ -508,7 +510,7 @@ api.addEventListener("bat.profiler.node", (ev) => {
   // node is deleted, renamed, or the workflow is closed entirely.
   let title = null;
   try {
-    const n = app.graph?.getNodeById?.(Number(d.node.display_node));
+    const n = resolveNode(d.node)?.node;
     title = n?.title || null;
   } catch (e) { /* ignore */ }
   if (!store.findRun(d.prompt_id)) {
@@ -539,7 +541,10 @@ api.addEventListener("executing", (ev) => {
   } else {
     let title = null, type = null;
     try {
-      const n = app.graph?.getNodeById?.(Number(d.display_node ?? nodeId));
+      // 1.58 sends `executing` as a bare id string, "12:4" inside a subgraph;
+      // resolveNode falls back to the containing node rather than finding
+      // nothing, so the crash report's headline field is never blank.
+      const n = resolveNode({ node_id: nodeId, display_node: d?.display_node })?.node;
       title = n?.title || null;
       type = n?.type || null;
     } catch (e) { /* ignore */ }

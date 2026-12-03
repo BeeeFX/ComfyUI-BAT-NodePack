@@ -665,6 +665,47 @@ def t_queue_passthrough():
 
 t_queue_passthrough()
 
+
+def t_subgraph_titles():
+    """1.58 sends `executing` as a bare id string, "12:4" inside a subgraph.
+    The handler looked the node up with getNodeById(Number(id)) — NaN — so the
+    crash report's in-flight node had no title and no class. It now goes
+    through resolveNode, which falls back to the containing node."""
+    print("\nin-flight node inside a subgraph")
+    try:
+        import quickjs
+    except Exception as e:
+        check("quickjs available", False, f"{e!r}")
+        return
+    src = open(os.path.join(PACK, "web", "bat_profiler.js")).read()
+    rn = src[src.index("function resolveNode(rec) {"):]
+    rn = rn[:rn.index("\n}\n") + 3]
+    h = src[src.index('api.addEventListener("executing", (ev) => {'):]
+    h = h[:h.index("\n});\n") + 5]
+    ctx = quickjs.Context()
+    ctx.eval("""
+      var listeners = {};
+      var api = { addEventListener(t, f) { listeners[t] = f; } };
+      var nodes = { 12: { title: "Denoise block", type: "Subgraph" },
+                    7: { title: "KSampler", type: "KSampler" } };
+      var app = { graph: { getNodeById(id) { return nodes[id] || null; } } };
+      var run = {};
+      var state = { liveRun: "p1" };
+      var store = { findRun() { return { run: run, wfKey: "w" }; }, markDirty() {} };
+    """)
+    ctx.eval(rn)
+    ctx.eval(h)
+    ctx.eval('listeners.executing({ detail: "12:4" })')
+    check("a subgraph id resolves to its container's title",
+          ctx.eval("run.inflight && run.inflight.title") == "Denoise block",
+          str(ctx.eval("JSON.stringify(run.inflight)")))
+    ctx.eval('listeners.executing({ detail: "7" })')
+    check("a top-level id still resolves to the node itself",
+          ctx.eval("run.inflight.title") == "KSampler" and ctx.eval("run.inflight.class_type") == "KSampler")
+
+
+t_subgraph_titles()
+
 # ─────────────────────────────────────────────────────────────────────
 print("\n[6] crash report")
 
