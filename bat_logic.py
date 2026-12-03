@@ -296,6 +296,9 @@ class BatListIndex:
         if _is_tensor(value):
             count = int(value.shape[0]) if value.dim() else 1
             i = self._resolve(index, count)
+            if not value.dim():
+                # A scalar counts as a batch of one; slicing it raises.
+                return (value,)
             # Slice rather than subscript: value[i] drops the batch dimension
             # and the result stops being an IMAGE.
             return (value[i:i + 1],)
