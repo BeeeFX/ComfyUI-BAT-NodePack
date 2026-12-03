@@ -830,6 +830,17 @@ def main():
                             if isinstance(v, float))).all()
     print("request parser rejects malformed input: OK")
 
+    # Output pruning reads the prompt; when our own id is not in it (a node
+    # expansion) it cannot tell, and must say so rather than report "nothing
+    # is wired", which stubbed every output.
+    cs = m._consumed_slots
+    p = {"7": {"inputs": {}}, "9": {"inputs": {"image": ["7", 1]}}}
+    assert cs(p, "7") == {1}, cs(p, "7")
+    assert cs(p, "42") is None, cs(p, "42")
+    hdr = _load("bat_hdr_tonal_composite").BatHDRTonalComposite._consumed_slots
+    assert hdr(p, "7") == {1} and hdr(p, "42") is None, (hdr(p, "7"), hdr(p, "42"))
+    print("output pruning: own id missing from the prompt -> all outputs built: OK")
+
     print(f"{len(cases)} cases | worst |JS - Python| = {worst:.3e}")
     print(f"  at: {label}")
 

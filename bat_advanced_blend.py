@@ -571,6 +571,11 @@ def _consumed_slots(prompt, unique_id):
         return None
     try:
         me = str(unique_id)
+        if me not in prompt:
+            # Our own id is absent when the node runs from a node expansion:
+            # then nothing in this prompt can name our outputs, and an empty
+            # set would stub EVERY output. "Can't tell" is the safe answer.
+            return None
         used = set()
         for node in prompt.values():
             if not isinstance(node, dict):
