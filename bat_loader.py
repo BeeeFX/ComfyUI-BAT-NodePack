@@ -417,6 +417,14 @@ def _progress_bar(total):
         return None
 
 
+def _folder_images(path):
+    """The image files directly in a folder, sorted by name."""
+    return sorted(
+        os.path.join(path, f) for f in os.listdir(path)
+        if "." in f and f.rsplit(".", 1)[-1].lower() in IMAGE_EXTENSIONS
+    )
+
+
 def _select(items, skip, nth, cap):
     """The skip / every-nth / cap window over an ordered frame list."""
     out = items[skip::nth]
@@ -651,6 +659,17 @@ class BatLoader:
                 f"Bat_Loader: path does not exist: {resolved_path!r}")
 
         is_exr = resolved_path.lower().endswith(".exr")
+        # A folder of EXRs takes the EXR path too. It used to go through the
+        # Pillow reader, which cannot open EXR (and this OpenCV is built
+        # without it), so the node face read "folder · 48 frames · 18 layers"
+        # and the run failed with "cannot identify image file".
+        folder_files = None
+        if not is_exr and not is_sequence and os.path.isdir(resolved_path):
+            folder_files = _folder_images(resolved_path)
+            if folder_files and all(f.lower().endswith(".exr") for f in folder_files):
+                is_exr = True
+            else:
+                folder_files = None
 
         if is_exr:
             if not OIIO_AVAILABLE:
@@ -664,7 +683,7 @@ class BatLoader:
                             "the beauty channels only")
             out = self._load_exr(resolved_path, frame_load_cap, skip_first_frames,
                                  select_every_nth, is_sequence, want_layers,
-                                 overscan)
+                                 overscan, folder_files=folder_files)
         elif not is_sequence and _is_video(resolved_path) and os.path.isfile(resolved_path):
             out = self._load_video(resolved_path, frame_load_cap,
                                    skip_first_frames, select_every_nth,
@@ -695,8 +714,9 @@ class BatLoader:
     # ── EXR ─────────────────────────────────────────────────────────────────
 
     def _load_exr(self, path, frame_load_cap, skip_first_frames,
-                  select_every_nth, is_sequence, want_layers, overscan):
-        if not is_sequence:
+                  select_every_nth, is_sequence, want_layers, overscan,
+                  folder_files=None):
+        if not is_sequence and folder_files is None:
             # One frame can't be ragged, so `auto` has nothing to compare
             # against and loads the file as written, same as `keep`; only an
             # explicit `crop` strips the overscan here.
@@ -708,11 +728,15 @@ class BatLoader:
             return (res[0], _mask_from_alpha(res[1]), None, res[3],
                     _names_text(res[4]), res[2], res[6], SEQUENCE_FPS)
 
-        files = SequenceHandler.find_sequence_files(path)
-        if not files:
-            raise FileNotFoundError(f"Bat_Loader: no files match {path!r}")
-
-        frame_info = SequenceHandler.extract_frame_numbers(files)
+        if folder_files is not None:
+            # Same order and numbering the other image folders get: sorted
+            # names, frames counted from 0.
+            frame_info = list(enumerate(folder_files))
+        else:
+            files = SequenceHandler.find_sequence_files(path)
+            if not files:
+                raise FileNotFoundError(f"Bat_Loader: no files match {path!r}")
+            frame_info = SequenceHandler.extract_frame_numbers(files)
         selected_frames = _select(frame_info, skip_first_frames,
                                   select_every_nth, frame_load_cap)
         if not selected_frames:
@@ -909,10 +933,7 @@ class BatLoader:
                     f"/ every-{select_every_nth} over {len(frame_info)} frames.")
             files = [f[1] for f in selected]
         elif os.path.isdir(path):
-            files = sorted(
-                os.path.join(path, f) for f in os.listdir(path)
-                if "." in f and f.rsplit(".", 1)[-1].lower() in IMAGE_EXTENSIONS
-            )
+            files = _folder_images(path)
             if not files:
                 raise FileNotFoundError(
                     f"Bat_Loader: no images in {path!r} (looked for "

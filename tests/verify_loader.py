@@ -313,6 +313,25 @@ def test_exr_sequence(root, node):
           (len(layers), len(layers)))
 
 
+def test_exr_folder(root, node):
+    print("\na folder of EXRs")
+    if not HAVE_OIIO:
+        print("  .... skipped (no OpenImageIO)")
+        return
+    try:
+        images, mask, audio, layers, lnames, crypto, meta, rp, fps = load(node, f"{root}/exr")
+    except Exception as exc:
+        check("a folder of EXRs loads (it used to go to Pillow and fail)", repr(exc), "no error")
+        return
+    seq = load(node, f"{root}/exr/render_####.exr")
+    check("every EXR in the folder", tuple(images.shape), (6, H, W, 3))
+    check("same pixels as the #### sequence", bool(torch.equal(images, seq[0])), True)
+    check("its layers come through too", tuple(layers["diffuse"].shape), (6, H, W, 3))
+    images2, *_ = load(node, f"{root}/exr", skip_first_frames=2, select_every_nth=2)
+    check("skip / every-nth apply in name order",
+          [round(float(images2[i, 0, 0, 0]) * 100) for i in range(images2.shape[0])], [2, 4])
+
+
 def test_overscan(root, node):
     print("\noverscan — a bounding box that moves frame to frame")
     if not HAVE_OIIO:
@@ -643,6 +662,7 @@ def main():
         test_folder(root, node)
         test_exr(root, node)
         test_exr_sequence(root, node)
+        test_exr_folder(root, node)
         test_overscan(root, node)
         test_edges(root, node)
         test_deep_stills(root, node)
