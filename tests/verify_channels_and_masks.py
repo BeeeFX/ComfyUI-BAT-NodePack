@@ -13,6 +13,9 @@ removers give (B,H,W,4), a few give (B,H,W,1), and some masks arrive as a bare
   0.45 env) refuses `Image.fromarray(arr, "RGB")` for a 4- or 1-channel array,
   where older Pillow quietly scrambled the thumbnail — so this broke with the
   0.45 upgrade even though the crop / grade maths handle any channel count.
+* Uncrop of an RGBA plate with an RGB (or grey) processed crop: a 3-vs-4
+  channel mismatch in the paste. Now the shared channels are composited and
+  the plate keeps its alpha.
 * (H,W) or (B,H,W,1) MASK: read as (B,H,W), H became the batch size and the
   resize further down failed ("size shape must match input shape").
 
@@ -58,7 +61,7 @@ sys.modules["batpack"] = batpack
 _spec.loader.exec_module(batpack)
 M = {name: sys.modules[f"batpack.{name}"] for name in (
     "bat_crop", "bat_animated_crop", "bat_ref_aligner", "bat_grade",
-    "bat_animated_grade", "bat_roto")}
+    "bat_animated_grade", "bat_roto", "bat_uncrop")}
 
 FAILURES = []
 
@@ -128,6 +131,41 @@ def main():
     out = runs("Grade keeps the channel count", lambda: grade(img(4))["result"][0])
     if out is not None:
         check("... (4 in, 4 out)", out.shape[-1] == 4, str(tuple(out.shape)))
+
+    print("\nUncrop: processed channels differ from the plate")
+    unc = M["bat_uncrop"].BatUncrop()
+    plate = img(4)
+    for label, cropper, angle in (("Crop", crop, None), ("Animated Crop", anim_crop, None),
+                                  ("rotated Crop", None, 20.0)):
+        if cropper is None:
+            res = M["bat_crop"].BatCrop().crop(plate, 8, 8, 24, 16, angle, 8, False,
+                                                "free", True, "black")["result"]
+        else:
+            res = cropper(plate)["result"]
+        cropped, info = res[0], res[1]
+        for pc in (3, 1):
+            proc = (1.0 - cropped[..., :pc]).contiguous()
+            out = runs(f"Uncrop after {label}: {pc}-channel processed onto RGBA plate",
+                       lambda proc=proc, info=info: unc.uncrop(proc, info, "stretch", "bilinear", 0))
+            if out is None:
+                continue
+            back, m = out
+            check("... keeps 4 channels", back.shape[-1] == 4, str(tuple(back.shape)))
+            check("... the plate's alpha is untouched", torch.equal(back[..., 3], plate[..., 3]))
+            inside = m > 0.999
+            if pc == 3 and angle is None:
+                check("... RGB inside the rect is the processed image",
+                      torch.allclose(back[..., :3][inside],
+                                     (1.0 - plate[..., :3])[inside], atol=1e-5))
+    rgb_plate = img(3)
+    cropped, info = crop(rgb_plate)["result"][:2]
+    out = runs("Uncrop: RGBA processed onto an RGB plate",
+               lambda: unc.uncrop(torch.cat([cropped, torch.ones_like(cropped[..., :1])], -1),
+                                  info, "stretch", "bilinear", 0))
+    if out is not None:
+        check("... comes out RGB", out[0].shape[-1] == 3)
+    same = unc.uncrop(cropped, info, "stretch", "bilinear", 0)[0]
+    check("matching channels: Uncrop round-trips exactly", torch.equal(same, rgb_plate))
 
     print("\nMASK shapes other than (B,H,W)")
     torch.manual_seed(7)
