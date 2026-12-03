@@ -1119,7 +1119,11 @@ function selectedTrimWidget() {
 
 window.addEventListener("keydown", (e) => {
     const tag = e.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    // Chords belong to the app: with one Video Loader selected, Ctrl+, (core
+    // Settings) and Ctrl+O (Open Workflow) used to land here as "," / "o" and
+    // be swallowed.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tw = selectedTrimWidget();
     if (!tw) return;
     const st = tw._trim;
@@ -1134,11 +1138,15 @@ window.addEventListener("keydown", (e) => {
         case ".":          nudgeHandle(tw, st.lastTouched, +1);   break;
         case "Home":       commitFrame(tw, st.lastTouched, 0); finalize(); break;
         case "End":        commitFrame(tw, st.lastTouched, st.frameCount - 1); finalize(); break;
+        // I / O only mean something with the pointer over the timeline;
+        // otherwise let the key through instead of eating it.
         case "i": case "I":
             if (st.hoverFrame != null) { commitFrame(tw, "start", st.hoverFrame); finalize("start"); }
+            else handled = false;
             break;
         case "o": case "O":
             if (st.hoverFrame != null) { commitFrame(tw, "end", st.hoverFrame); finalize("end"); }
+            else handled = false;
             break;
         default: handled = false;
     }

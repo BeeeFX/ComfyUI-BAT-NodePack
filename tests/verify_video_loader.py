@@ -760,6 +760,92 @@ def test_trim_hover_js():
           ctx.eval("w._trim.hoverFrame") is None and ctx.eval("draws") == 0)
 
 
+def test_trim_keys_and_typing_js():
+    """The trim's window key handler.
+
+    * Ctrl+, (core Settings) and Ctrl+O (Open Workflow) reached the handler as
+      "," / "o" and were swallowed while one Video Loader was selected; a bare
+      I / O was eaten even with the pointer nowhere near the timeline.
+    """
+    try:
+        import quickjs
+    except ImportError:
+        print("SKIP  trim keys JS — pip install quickjs to run it")
+        return
+    import re
+    ctx = quickjs.Context()
+    ctx.eval(r"""
+        var LiteGraph = { NODE_WIDGET_HEIGHT: 20, vueNodesMode: false };
+        var winL = {};
+        var window = { addEventListener(t, f) { (winL[t] = winL[t] || []).push(f); },
+                       removeEventListener() {} };
+        var ext = null;
+        var app = { registerExtension(e) { ext = e; }, graph: { _nodes: [] },
+                    canvas: { selected_nodes: null, ds: { scale: 1, offset: [0, 0] } } };
+        var api = { apiURL(u) { return u; } };
+        var setTimeout = function () { return 0; }, clearTimeout = function () {};
+        var queueMicrotask = function () {};
+        var batTrack = function () { return { dispose() {} }; };
+        class Image {}
+    """)
+    for name in ("bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
+        src = open(os.path.join(PACK, "web", name), encoding="utf-8").read()
+        src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
+        src = re.sub(r"^export ", "", src, flags=re.M)
+        ctx.eval(src)
+    ctx.eval("""
+        makePreviewWidget = () => ({ element: {}, dispose() {}, setRange() {} });
+        addBatDOMWidget = function () {};
+        fetchVideoInfo = function () {};
+        var proto = { onNodeCreated() {} };
+        ext.beforeRegisterNodeDef({ prototype: proto }, { name: "Bat_VideoLoader", input: {} });
+        function makeNode() {
+            var n = { type: "Bat_VideoLoader", size: [420, 400], pos: [0, 0],
+                      widgets: [{ name: "start_frame", value: 0, callback: null },
+                                { name: "end_frame", value: -1, callback: null }],
+                      computeSize() { return [420, 200]; }, setDirtyCanvas() {} };
+            proto.onNodeCreated.call(n);
+            n.startW = n.widgets[0]; n.endW = n.widgets[1];
+            n.trim = n.widgets.find(w => w.name === "trim");
+            return n;
+        }
+        function typed(n, which, v) {
+            var w = which === "start" ? n.startW : n.endW;
+            w.value = v; w.callback(v);
+        }
+        function key(k, mods) {
+            var e = Object.assign({ key: k, target: { tagName: "CANVAS" }, shiftKey: false,
+                                    ctrlKey: false, metaKey: false, altKey: false,
+                                    stopped: false, prevented: false,
+                                    preventDefault() { this.prevented = true; },
+                                    stopPropagation() { this.stopped = true; } }, mods || {});
+            for (const f of winL.keydown || []) f(e);
+            return e;
+        }
+    """)
+    ctx.eval("var a = makeNode();")
+    ctx.eval("""
+        a.trim._trim.frameCount = 50; a.startW.value = 5; a.endW.value = 20;
+        a.trim._trim.lastTouched = "end"; a.trim._trim.hoverFrame = null;
+        var sel = {}; sel[1] = a; app.canvas.selected_nodes = sel;
+        app.graph._nodes = [a];
+        var kSettings = key(",", { ctrlKey: true });
+        var kOpen = key("o", { ctrlKey: true });
+        var kO = key("o");
+        var kComma = key(",");
+    """)
+    check("Ctrl+, reaches the app (not swallowed)",
+          not ctx.eval("kSettings.stopped") and ctx.eval("a.endW.value") in (19, 20))
+    check("Ctrl+O reaches the app", not ctx.eval("kOpen.stopped"))
+    check("a bare O with no hovered frame is let through", not ctx.eval("kO.stopped"))
+    check("a bare , still nudges the handle", ctx.eval("kComma.stopped"),
+          str(ctx.eval("a.endW.value")))
+    ctx.eval("a.trim._trim.hoverFrame = 12; var kO2 = key('o');")
+    check("O over the timeline still sets the out point",
+          ctx.eval("kO2.stopped") and ctx.eval("a.endW.value") == 12,
+          str(ctx.eval("a.endW.value")))
+
+
 def test_banner_parser():
     cases = [
         # (banner line, pix_fmt, alpha, depth)
@@ -846,6 +932,7 @@ if __name__ == "__main__":
             sys.exit(1)
         test_banner_parser()
         test_trim_hover_js()
+        test_trim_keys_and_typing_js()
         test_trim(clip)
         test_outputs(clip)
         test_scale_exact(clip)
