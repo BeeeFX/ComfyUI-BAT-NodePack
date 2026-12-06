@@ -10,7 +10,9 @@ SeC / Points Editor previews stay out of the prompt history.
    The real SeC stack is not built: a small nn.Module with a read-only
    ``device`` property — like transformers' PreTrainedModel — stands in.
 2. **Segmenter node**: passes a VRAM estimate, holds no model reference when it
-   releases, and returns its strip as a sidecar token that resolves.
+   releases, and returns its strip as a sidecar token that resolves. With no
+   prompt it stops before loading the model and, when a browser queued the
+   run, sends the strip to the editor first.
 3. **Points Editor**: the post-run plate is downscaled to the editor's 1024 px
    but carries the true size (bg_w / bg_h), so the coord space is unchanged.
 
@@ -226,8 +228,8 @@ def test_segmenter(rt, sg, ui_ref, torch):
     sg.rt.get_model, sg.rt.release = fake_get_model, fake_release
     sg.rt.segment = lambda model, frames, **kw: torch.zeros(frames.shape[0], frames.shape[1], frames.shape[2])
     try:
-        out = sg.BatSecSegmenter().segment(torch.rand(5, 16, 24, 3), "", "[]", "[]", "", "[{}]",
-                                           24, 16, 0, True)
+        out = sg.BatSecSegmenter().segment(torch.rand(5, 16, 24, 3), "", '[{"x": 5, "y": 5}]', "[]",
+                                           "", "[{}]", 24, 16, 0, True)
     finally:
         sg.rt.get_model, sg.rt.release, sg.rt.segment = saved
 
@@ -237,6 +239,67 @@ def test_segmenter(rt, sg, ui_ref, torch):
     ui = ui_ref.load_ui(out["ui"])
     check("the token resolves to the strip",
           len(ui.get("frames", [])) == 5 and ui.get("w") == [24] and ui.get("frame_count") == [5])
+
+    test_no_prompt(sg, ui_ref, torch)
+
+
+def test_no_prompt(sg, ui_ref, torch):
+    """A run with nothing to seed from stops before the model and feeds the editor."""
+    print("\n2b. SeC Segmenter: no prompt -> fail fast, clip sent to the editor")
+    sent, loads = [], []
+
+    class FakeInstance:
+        client_id = "client-1"
+        last_prompt_id = "prompt-1"
+
+        def send_sync(self, event, data, sid=None):
+            sent.append((event, data, sid))
+
+    fake_server = types.ModuleType("server")
+    fake_server.PromptServer = types.SimpleNamespace(instance=FakeInstance())
+
+    def run(unique_id="7"):
+        try:
+            sg.BatSecSegmenter().segment(torch.rand(4, 16, 24, 3), "", "[]", "[]", "", "[{}]",
+                                         24, 16, 0, True, unique_id=unique_id)
+        except sg.rt.NoPromptError as exc:
+            return str(exc)
+        return None
+
+    def fake_get_model(*args, **kwargs):
+        loads.append(1)
+        raise AssertionError("the model was loaded")
+
+    saved = sg.rt.get_model
+    sg.rt.get_model = fake_get_model
+    had = sys.modules.get("server")
+    try:
+        sys.modules["server"] = None               # no server module: nothing to send to
+        msg_headless = run()
+        sys.modules["server"] = fake_server
+        msg = run()
+        FakeInstance.client_id = None              # API prompt: no browser
+        msg_api = run()
+    finally:
+        sg.rt.get_model = saved
+        if had is None:
+            sys.modules.pop("server", None)
+        else:
+            sys.modules["server"] = had
+
+    check("no prompt raises NoPromptError without loading the model",
+          msg is not None and msg_headless is not None and msg_api is not None and not loads)
+    check("the message is still the clear one", msg is not None and msg.startswith("No usable prompt."))
+    check("with a browser: one 'executed' for this node and prompt, to that client",
+          len(sent) == 1 and sent[0][0] == "executed" and sent[0][1]["node"] == "7"
+          and sent[0][1]["display_node"] == "7" and sent[0][1]["prompt_id"] == "prompt-1"
+          and sent[0][2] == "client-1", f"sent {[(e, d.get('node')) for e, d, _ in sent]}")
+    ui = ui_ref.load_ui(sent[0][1]["output"]) if sent else {}
+    check("...carrying the strip as a sidecar token the editor resolves",
+          len(ui.get("frames", [])) == 4 and ui.get("w") == [24] and ui.get("h") == [16])
+    check("...and the message says the clip is in the editor", msg is not None and "now in the editor" in msg)
+    check("without a browser the plain message is kept",
+          msg_headless == msg_api and "now in the editor" not in (msg_api or ""))
 
 
 # ─── 3. Points Editor plate ──────────────────────────────────────────────────

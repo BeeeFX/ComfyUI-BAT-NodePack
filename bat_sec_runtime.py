@@ -1074,24 +1074,30 @@ def _collect(masks_tensor, seen, model, state, start_idx, max_frames, reverse,
         seen.add(frame_idx)
 
 
-def segment(
-    model,
+class NoPromptError(ValueError):
+    """Nothing to seed the object with: no point, no box, no input_mask.
+
+    Its own type so the node can tell "the artist hasn't clicked yet" apart
+    from every other bad input, and answer it by sending the clip to the editor.
+    """
+
+
+def prepare_prompts(
     frames,
     positive_points="",
     negative_points="",
     bbox=None,
     input_mask=None,
     editor_size=None,
-    tracking_direction="bidirectional",
     annotation_frame_idx=0,
-    object_id=1,
-    max_frames_to_track=-1,
-    mllm_memory_size=12,
-    offload_video_to_cpu=True,
 ):
-    """Track one object through ``frames`` from the prompts on the annotation frame.
+    """Validate and resolve the prompts into frame space, without the model.
 
-    Returns a ``[N, H, W]`` float MASK tensor.
+    Returns ``(points, labels, bbox, mask)`` ready for ``_apply_prompts``.
+    Raises ``ValueError`` on a bad batch, index or input_mask, and
+    ``NoPromptError`` when nothing usable is left. Cheap and model-free, so the
+    node calls it BEFORE building the 4B model: a run with no click used to
+    load for ~40 s and only then say so.
     """
     if frames is None or frames.numel() == 0:
         raise ValueError("No frames provided.")
@@ -1187,7 +1193,7 @@ def segment(
 
     if points is None and bbox_coords is None and mask_prompt is None:
         detail = f" Rejected: {'; '.join(pos_problems + neg_problems)}." if (pos_problems or neg_problems) else ""
-        raise ValueError(
+        raise NoPromptError(
             "No usable prompt. Shift+click a positive point in the editor "
             "(or ctrl+drag a box, or feed input_mask)." + detail
         )
@@ -1217,6 +1223,39 @@ def segment(
             print(f"[Bat SeC] no positive point inside input_mask — ignoring "
                   f"{len(labels)} negative point(s) and seeding from the mask alone")
             points = labels = None
+
+    return points, labels, bbox_coords, mask_prompt
+
+
+def segment(
+    model,
+    frames,
+    positive_points="",
+    negative_points="",
+    bbox=None,
+    input_mask=None,
+    editor_size=None,
+    tracking_direction="bidirectional",
+    annotation_frame_idx=0,
+    object_id=1,
+    max_frames_to_track=-1,
+    mllm_memory_size=12,
+    offload_video_to_cpu=True,
+    prompts=None,
+):
+    """Track one object through ``frames`` from the prompts on the annotation frame.
+
+    ``prompts`` is ``prepare_prompts``' result when the caller already has it
+    (the node validates before loading the model); otherwise it is worked out
+    here from the raw prompt arguments.
+
+    Returns a ``[N, H, W]`` float MASK tensor.
+    """
+    if prompts is None:
+        prompts = prepare_prompts(frames, positive_points, negative_points, bbox, input_mask,
+                                  editor_size, annotation_frame_idx)
+    points, labels, bbox_coords, mask_prompt = prompts
+    num_frames, height, width = frames.shape[0], frames.shape[1], frames.shape[2]
 
     # propagate_in_video treats max_frame_num_to_track as "frames BEYOND
     # the start frame" (it iterates start..start+max inclusive), so -1 has

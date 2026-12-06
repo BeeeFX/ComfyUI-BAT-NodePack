@@ -476,6 +476,11 @@ duplicated per node:
   upstream to a file-backed loader and maps a batch index to the file frame
   through each loader's trim maths. Shared by the SeC and SAM 3.1 segmenters;
   `tests/verify_sec_frame_bounds.py` checks the maths against the loaders.
+  When none of that reaches a picture (an unknown loader, a VRI, a generated
+  batch, a subgraph input), both get one from a run with no prompt: SAM 3.1
+  returns an empty mask with the clip's token, and SeC sends its preview strip
+  to the editor (a hand-sent "executed" message) and then stops with "No usable
+  prompt", before it loads the model.
 - **`bat_zoom_control.js`** — display-only zoom + pan for the on-node
   preview, so you can pull back and work on a crop or roto that extends past
   the frame edge. Purely a view transform; the backend only ever sees widget
