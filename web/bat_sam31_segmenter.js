@@ -6,6 +6,10 @@
  * (/bat/sam31/live, /bat/sam31/detect), which costs a decoder pass once the
  * frame is encoded, so the mask follows the artist's hand. A scrub bar walks
  * the clip; after a run (or ▶ Track) it shows the tracked mask on every frame.
+ * The bar is bat_scrub.js's makeFrameTimeline, not an <input type="range">:
+ * the native one only caught the mouse on its thumb and lost the drag as soon
+ * as the pointer left it (the ML Farm hub's player had the same fault and the
+ * same fix). Mid-drag only one plate load runs at a time (scrubTo).
  *
  * Built on addBatDOMWidget so it sizes correctly under both Nodes 1.0 and
  * Nodes 2.0 (bat_node_layout.js explains the contract). All editor state is
@@ -32,6 +36,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { addBatDOMWidget, refreshBatLayout } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
+import { makeFrameTimeline } from "./bat_scrub.js";
 import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_points_editor/utility.js";
 import {
     batTrack, registerCleanup, isNodeAlive, batNodeCacheKey, batCacheSet,
@@ -80,7 +85,8 @@ function ensureStyles() {
 .bat-sam31-stage canvas { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair;
   touch-action:none; }
 .bat-sam31-scrub { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
-.bat-sam31-scrub input[type=range] { flex:1 1 auto; }
+.bat-sam31-frame { flex:0 0 auto; min-width:12ch; text-align:right; white-space:nowrap;
+  font-variant-numeric:tabular-nums; }
 .bat-sam31-hint { flex:0 0 auto; color:#8a8a8a; font-size:11px; white-space:nowrap; overflow:hidden;
   text-overflow:ellipsis; }
 `;
@@ -313,11 +319,16 @@ class Sam31Editor {
 
         const scrub = document.createElement("div");
         scrub.className = "bat-sam31-scrub";
-        this.slider = document.createElement("input");
-        this.slider.type = "range"; this.slider.min = 0; this.slider.max = 0; this.slider.value = 0;
-        this.slider.addEventListener("input", () => this.setView(Number(this.slider.value)));
+        this.timeline = makeFrameTimeline({
+            title: "Frame shown in the viewport",
+            onInput: (f) => this.scrubTo(f),
+            onCommit: (f) => this.endScrub(f),
+        });
+        // Fixed width: a label that grows from "9 / 120" to "10 / 120 ◎" mid-drag
+        // narrowed the bar under the pointer, so the frame under it moved.
         this.frameLabel = document.createElement("span");
-        scrub.appendChild(this.slider);
+        this.frameLabel.className = "bat-sam31-frame";
+        scrub.appendChild(this.timeline.el);
         scrub.appendChild(this.frameLabel);
         root.appendChild(scrub);
 
@@ -354,9 +365,9 @@ class Sam31Editor {
 
     refreshChrome() {
         const n = this.count;
-        this.slider.max = Math.max(0, n - 1);
-        this.slider.disabled = n <= 1;
-        this.slider.value = this.view;
+        this.timeline.setCount(n);
+        this.timeline.setDisabled(n <= 1);
+        this.timeline.set(this.view);
         this.frameLabel.textContent = n ? `${this.view} / ${n - 1}` + (this.atAnnotation ? " ◎" : "")
                                         : `${this.view}`;
         this.annotateBtn.style.display = this.atAnnotation ? "none" : "";
@@ -519,6 +530,37 @@ class Sam31Editor {
         this.view = Math.max(0, Math.min(max, Math.round(i)));
         this.refreshChrome();
         this.loadPlate(this.view);
+    }
+
+    /** A frame change in the middle of a timeline drag. The head and the label
+     *  follow the hand at once, but only one plate load runs at a time and the
+     *  newest frame waits for it: a load per pointermove queued dozens of
+     *  fetches behind each other (six per host), so the picture trailed the
+     *  handle by seconds. endScrub then loads the frame the drag ends on. */
+    scrubTo(i) {
+        const max = this.count ? this.count - 1 : Infinity;
+        this.view = Math.max(0, Math.min(max, Math.round(i)));
+        this.refreshChrome();
+        if (this._scrubBusy) { this._scrubWanted = this.view; return; }
+        this._scrubBusy = true;
+        this._scrubLoading = this.view;
+        this.loadPlate(this.view).finally(() => {
+            this._scrubBusy = false;
+            const next = this._scrubWanted;
+            this._scrubWanted = null;
+            if (next != null && next !== this._scrubLoading && this.timeline.dragging) this.scrubTo(next);
+        });
+    }
+
+    endScrub(i) {
+        this._scrubWanted = null;
+        const f = Math.round(i);
+        // Already on its way, or already on screen: let it land.
+        if (this._scrubBusy ? this._scrubLoading === f : this.plate?.frame === f) {
+            this.refreshChrome();
+            return;
+        }
+        this.setView(f);
     }
 
     async loadPlate(i) {
