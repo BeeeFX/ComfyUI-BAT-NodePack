@@ -163,6 +163,15 @@ def device_choices():
 HF_REPO_ID = "VeryAladeen/Sec-4B"
 HF_DEFAULT_FILE = "SeC-4B-fp16.safetensors"
 HF_DEFAULT_SIZE_GB = 7.35
+#: Downloads come from this commit, never from `main`: a branch can change
+#: under a workflow. Recorded by hf_hub_download itself on the studio's copy
+#: (models/sams/.cache/huggingface/download/SeC-4B-fp16.safetensors.metadata).
+HF_REVISION = "a12650f0b0c8def0b61c88a7bdcfe774e6b502f7"
+#: sha256 per file, checked after a download. Only files whose hash was
+#: confirmed against a real copy are listed; the others are pinned by revision.
+HF_SHA256 = {
+    "SeC-4B-fp16.safetensors": "3dde67300a34a8f8dd1cf1c845caeea55a0217071ffb6fa5b0d31f2f6a580d4a",
+}
 
 _DOWNLOAD_LOCK = threading.Lock()
 
@@ -224,6 +233,7 @@ def download_default_model(filename=HF_DEFAULT_FILE):
             path = hf_hub_download(
                 repo_id=HF_REPO_ID,
                 filename=filename,
+                revision=HF_REVISION,
                 local_dir=target_dir,
             )
         except Exception as e:
@@ -232,15 +242,39 @@ def download_default_model(filename=HF_DEFAULT_FILE):
                 + _manual_instructions(target_dir)
             ) from e
 
+        expected = HF_SHA256.get(filename)
+        if expected:
+            print(f"[Bat SeC] checking {filename} (sha256)…")
+            got = _sha256(path)
+            if got != expected:
+                bad = path + ".sha256-mismatch"
+                os.replace(path, bad)
+                raise RuntimeError(
+                    f"The downloaded SeC model doesn't match its pinned checksum "
+                    f"(expected {expected[:12]}…, got {got[:12]}…). It was moved aside to\n"
+                    f"  {bad}\nand nothing was loaded.\n\n" + _manual_instructions(target_dir))
+
         print(f"[Bat SeC] downloaded -> {path}")
         return path
+
+
+def _sha256(path, chunk=16 * 1024 * 1024):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
 
 
 def _manual_instructions(target_dir=None):
     target_dir = target_dir or os.path.join(folder_paths.models_dir, "sams")
     return (
         "Download it manually instead:\n"
-        f"  huggingface-cli download {HF_REPO_ID} {HF_DEFAULT_FILE} --local-dir {target_dir}\n"
+        f"  huggingface-cli download {HF_REPO_ID} {HF_DEFAULT_FILE} --revision {HF_REVISION} --local-dir {target_dir}\n"
         f"or grab it from https://huggingface.co/{HF_REPO_ID} and drop it in:\n"
         f"  {target_dir}\n"
         "Then reload the ComfyUI frontend."
@@ -566,12 +600,12 @@ def _build_model(spec, device, torch_dtype, use_flash_attn, allow_mask_overlap):
 
 
 def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap=True,
-              auto_download=True, memory_required=0):
+              auto_download=False, memory_required=0):
     """Load ``model_file`` (or reuse the cached instance) onto its device.
 
     Downloads the default checkpoint first if nothing is installed and
-    ``auto_download`` is set, so the node works on a fresh machine with nothing
-    wired to it. ``memory_required`` is the run's VRAM on top of the weights
+    ``auto_download`` is set (off by default since Dec 2026; the SeC Advanced
+    node switches it on). ``memory_required`` is the run's VRAM on top of the weights
     (:func:`inference_memory_estimate`), so ComfyUI frees enough for both.
 
     Returns ``(model, cache_key)``. Pass the key to :func:`release` to unload.
@@ -581,7 +615,9 @@ def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap
     if not available:
         if not auto_download:
             raise RuntimeError(
-                "No SeC model found and auto-download is off.\n\n" + _manual_instructions()
+                "No SeC model found. Automatic download is off by default (~7.4 GB): "
+                "wire a 🦇 SeC Advanced Params node and switch auto_download on, or\n\n"
+                + _manual_instructions()
             )
         download_default_model()
         available = list_sec_models()
