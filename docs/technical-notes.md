@@ -207,8 +207,8 @@ is something core does *not* cover — nothing here duplicates a core node.
 
 | Display name                 | Category      | What it does |
 |------------------------------|---------------|---|
-| 🦇 **Show Any**              | `BAT/Logic`   | Prints any value on the node face **and passes it through unchanged**, so it can sit inline on a wire — core's `PreviewAny` outputs the *rendering* of its input, not the input, so it cannot. Tensors are summarised (`Tensor(48x1080x1920x3) float32 cuda:0`) rather than dumped. The **enabled** toggle is the interesting part: see *Parked readouts* below. |
-| 🦇 **Show Tensor Shape**     | `BAT/Logic`   | Shape, layout (`batch 48 · 1920x1080 · 3 ch`), dtype, device, value range, mean and memory size — recursing into lists and dicts, so 🦇 Loader's `layers` output can be inspected in one node. Passes the value through and also emits the report as a STRING. |
+| 🦇 **Show Any**              | `BAT/Logic`   | Prints any value on the node face **and passes it through unchanged**, so it can sit inline on a wire — core's `PreviewAny` outputs the *rendering* of its input, not the input, so it cannot. Tensors are summarised (`Tensor(48x1080x1920x3) float32 cuda:0`) rather than dumped, also inside a dict such as a LATENT. Never errors when there is nothing to show; see *Parked and empty readouts* below. |
+| 🦇 **Show Tensor Shape**     | `BAT/Logic`   | Shape, layout (`batch 48 · 1920x1080 · 3 ch`), dtype, device, value range, mean and memory size — recursing into lists and dicts, so 🦇 Loader's `layers` output can be inspected in one node. Passes the value through and also emits the report as a STRING. Same empty-value and parking behaviour as Show Any. |
 | 🦇 **Convert Any**           | `BAT/Convert` | any → STRING / INT / FLOAT / BOOLEAN, picked on the node. Handles the cases `int()` and `bool()` get wrong: `"3.7"` → `3`, and `"false"` / `"0"` / `"no"` → `False` (plain `bool("False")` is `True`). |
 | 🦇 **Any to String**         | `BAT/Convert` | Renders any value as text — `auto` (readable summary), `json`, or `repr` for debugging exact types. Tensors are summarised by shape and range rather than dumped, so a frame batch can't flood the graph. |
 | 🦇 **Number to String**      | `BAT/Convert` | Formats a number as text with zero-padding, fixed precision and affixes: `42` → `0042`, `3` → `v003`, `3.14159` → `3.14`. Padding applies to the integer part only, and a negative keeps its sign outside the zeros (`-0007`). This is the frame-number / version-string node. |
@@ -218,20 +218,42 @@ is something core does *not* cover — nothing here duplicates a core node.
 | 🦇 **List Index**            | `BAT/Logic`   | Item N of a batch or list; negative counts from the end. An image batch **keeps its batch dimension**, so the result is still a valid IMAGE. |
 | 🦇 **List Batch**            | `BAT/Logic`   | Joins two batches or lists. Image batches concatenate along frames and must agree on resolution and channel count — mismatches name both shapes rather than failing deep inside torch. |
 
-**Parked readouts, and why the toggle matters.** A display node has to be an
-`OUTPUT_NODE`, or a dead-end readout would never execute at all. But output
-nodes are *unconditional execution roots*: the executor adds every one to the
-run, so a branch feeding only a readout can never be skipped. Leave eight
-debug readouts in a production template and eight branches are pinned into
-every queue whether anyone is reading them or not.
+**Parked and empty readouts.** A display node has to be an `OUTPUT_NODE`,
+or a dead-end readout would never execute at all. But output nodes are
+*unconditional execution roots*: the executor adds every one to the run, so a
+branch feeding only a readout can never be skipped. Leave eight debug readouts
+in a production template and eight branches are pinned into every queue.
 
-`OUTPUT_NODE` is read off the class by `execution.py`, so it cannot be varied
-per node instance. What can be varied is whether the input is ever *asked*
-for — so the `value` input is declared `lazy` and `check_lazy_status` requests
-it only while **enabled** is on. Switch a readout off and its upstream branch
-is genuinely not evaluated. The cost is that the passthrough emits `None`
-while it's off, which is why it defaults to on: turn it off on readouts whose
-output feeds nothing, which is what a readout usually is.
+To park one, **bypass it (Ctrl+B)**. A bypassed node is left out of the prompt,
+so it pins nothing, and it still passes its value through. Until December 2026
+an `enabled` toggle did this through laziness (`check_lazy_status` only asked
+for `value` while on), but artists didn't understand it and it output `None`
+while off. It is gone; retro-compat has two layers:
+
+- saved graphs: `web/bat_show.js` patches `configure()` so a readout saved
+  *off* loads **bypassed**; the stale `enabled` value and widget socket are
+  dropped, and the `value` link is re-pointed from slot 1 to slot 0;
+- API prompts (Nuke Bridge, Templates, farm jobs) still post `enabled`, which
+  ComfyUI drops because the node no longer declares it. `bat_show.py` reads it
+  back from the hidden `PROMPT`, and a legacy `enabled: false` still skips the
+  upstream branch. That is why `value` stays lazy.
+
+**Nothing to show is a sentence, never an error.** An unwired input is never
+requested (requesting an absent input raises `NodeInputError` in the executor
+and fails the whole queue; that was the production bug fixed on 23 Sep in
+`5198def`). The backend prints `nothing to show`, `None`, `(empty list)` and so
+on, and tags each run with `bat_show_state`. For the "no value arrived" case,
+the frontend replaces the text with the reason it can see in the graph: input
+not connected, source muted, source bypassed with nothing to pass, or an
+empty subgraph input. **Bypass trap:** for an any-type input, the frontend
+replaces a bypassed source with whatever that node was fed *in the same slot,
+whatever its type* (`_getBypassSlotIndex`: `"*"` → same index), so bypassing
+a VAE Decode shows the latent. The panel flags this with a ⚠ line.
+
+The panel draws at most 20 000 characters, and **Copy** copies the full text.
+The backend caps what it sends at 200 000 (`MAX_TEXT`), because every run's `ui`
+payload sits in the history in memory. When the upstream sends a ComfyUI list,
+each run is labelled `[0]`, `[1]`…
 
 ## Video formats
 
@@ -605,6 +627,7 @@ python tests/verify_loader.py
 python tests/verify_fullscreen.py
 python tests/verify_profiler.py
 python tests/verify_utility_nodes.py
+python tests/verify_show_any.py
 python tests/verify_sec_frame_bounds.py
 python tests/verify_sam31_web.py
 python tests/verify_matte_temporal_smooth.py [PLATE_DIR ALPHA_NPZ]
@@ -619,8 +642,10 @@ someone's workflow in place, and a wrong widget index or output slot changes
 what the graph computes without any visible error — so it checks the cases
 that would be silent, chiefly that `StringToInt` lands on `ComfyNumberConvert`'s
 INT output rather than its FLOAT one, that every one of `easy compare`'s
-operators still exists here, and that the display nodes' `enabled` toggle still
-stops `check_lazy_status` from requesting its input.
+operators still exists here, and that the display nodes never request an
+unwired input. `verify_show_any.py` covers the display nodes' empty-value
+sentences, the legacy `enabled` retro-compat (saved graphs and API prompts),
+the size caps and the panel's reasons, list labels and Copy text.
 
 The profiler is verified in two layers. `verify_profiler.py` covers the pieces
 in isolation — the payload walker (including that it retains no references to
@@ -824,8 +849,8 @@ nobody has to maintain:
 
 | Legacy node | Replaced by | Note |
 |---|---|---|
-| `easy showAnything` | 🦇 Show Any | arrives enabled |
-| `easy showTensorShape` | 🦇 Show Tensor Shape | arrives enabled |
+| `easy showAnything` | 🦇 Show Any | |
+| `easy showTensorShape` | 🦇 Show Tensor Shape | |
 | `easy convertAnything` | 🦇 Convert Any | |
 | `easy compare` | 🦇 Compare | all ten operators preserved |
 | `easy lengthAnything` / `indexAnything` / `batchAnything` | 🦇 List Length / Index / Batch | |
