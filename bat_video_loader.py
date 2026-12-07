@@ -574,6 +574,10 @@ def _raise_if_interrupted():
 # we see a single frame, so neither the progress bar nor Cancel can do anything
 # until it finishes.
 _DECORD_CHUNK = 32
+# ...and at least this many steps per load, so a short load still moves the bar
+# and can be cancelled part-way (12 frames in one 32-frame chunk was a single
+# jump to 100% with no Cancel poll before it).
+_DECORD_MIN_STEPS = 8
 
 
 def _frames_decord(path: str, start: int, end: int, stride: int = 1,
@@ -590,8 +594,9 @@ def _frames_decord(path: str, start: int, end: int, stride: int = 1,
         indices = list(range(s, e + 1, max(1, int(stride))))
         out = None
         done = 0
-        for i in range(0, len(indices), _DECORD_CHUNK):
-            chunk = vr.get_batch(indices[i:i + _DECORD_CHUNK]).asnumpy()
+        step = max(1, min(_DECORD_CHUNK, -(-len(indices) // _DECORD_MIN_STEPS)))
+        for i in range(0, len(indices), step):
+            chunk = vr.get_batch(indices[i:i + step]).asnumpy()
             if out is None:
                 out = np.empty((len(indices),) + chunk.shape[1:],
                                dtype=chunk.dtype)
@@ -1039,6 +1044,15 @@ class VideoLoader:
                     f"{path!r}. The container may be streamed or damaged; "
                     f"re-wrap it (ffmpeg -i in.ext -c copy out.mov) or install "
                     f"decord for a more reliable count.")
+        warning = None
+        if int(start_frame) > n - 1:
+            # Kept as a one-frame load on purpose (decided 7 Dec 2026), but no
+            # longer silently: a re-cut, shorter plate on the farm otherwise
+            # renders a still with nothing to say why.
+            warning = (f"start_frame {int(start_frame)} is past the end of "
+                       f"{os.path.basename(path)} ({n} frames, 0-{n - 1}); "
+                       f"loaded only its last frame.")
+            logger.warning("[Bat_VideoLoader] %s", warning)
         start = max(0, min(int(start_frame), n - 1))
         end = int(end_frame)
         if end < 0 or end >= n:
@@ -1098,7 +1112,11 @@ class VideoLoader:
                 # it, instead of caching "no audio" for a clip that has some.
                 audio = None
 
-        return (entry["images"], entry["mask"], audio, frame_rate)
+        result = (entry["images"], entry["mask"], audio, frame_rate)
+        if warning:
+            # web/bat_video_loader.js shows it as a warning naming the node.
+            return {"ui": {"bat_warning": [warning]}, "result": result}
+        return result
 
 
 # ─── API routes ─────────────────────────────────────────────────────────────
