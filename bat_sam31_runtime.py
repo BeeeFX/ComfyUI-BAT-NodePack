@@ -176,9 +176,18 @@ def get_model(name=None):
 
 # ── frames ──────────────────────────────────────────────────────────────────
 
+def rgb3(frames_hwc):
+    """[..., C] -> [..., 3]: the colour channels, or a grey (1- or 2-channel)
+    IMAGE repeated to RGB as a view. SAM's backbone and the frame route both
+    want 3 channels; a grey plate reached them as 1 and failed."""
+    if frames_hwc.shape[-1] >= 3:
+        return frames_hwc[..., :3]
+    return frames_hwc[..., :1].expand(*frames_hwc.shape[:-1], 3)
+
+
 def to_sam_input(frames_hwc, device, dtype):
     """[B,H,W,C] float 0-1 -> [B,3,1008,1008] on device, the way core does it."""
-    x = comfy.utils.common_upscale(frames_hwc[..., :3].movedim(-1, 1), SAM_SIZE, SAM_SIZE,
+    x = comfy.utils.common_upscale(rgb3(frames_hwc).movedim(-1, 1), SAM_SIZE, SAM_SIZE,
                                    "bilinear", crop="disabled")
     return x.to(device=device, dtype=dtype)
 
@@ -453,7 +462,7 @@ def track(model, frames, init_masks, output_objects, annotation_idx=0,
 
     def channels_first(a, b):
         # A view: slicing and movedim copy nothing.
-        return frames[a:b][..., :3].movedim(-1, 1)
+        return rgb3(frames[a:b]).movedim(-1, 1)
 
     with torch.inference_mode():
         if direction in ("bidirectional", "forward"):
