@@ -254,10 +254,11 @@ function qwenInputs(slot, name, oldNode, newNode) {
 
 
 
-// easy-use's two display nodes carry no widgets at all. BAT's equivalents put
-// an `enabled` toggle at index 0, which has to be seeded true — otherwise a
-// migrated readout comes back switched off and silently shows nothing.
-const enableFirst = () => [true];
+// easy-use's two display nodes carry no widgets at all, and neither do BAT's
+// equivalents any more (their `enabled` toggle went in December 2026, see
+// bat_show.py). Map to an empty list so nothing stale is dealt out; a [true]
+// from an older copy of this table is harmless too (bat_show.js drops it).
+const noWidgets = () => [];
 
 // Core's PrimitiveInt / PrimitiveFloat declare `control_after_generate`, which
 // the frontend renders as a second widget; easy-use's Int/Float have only
@@ -503,8 +504,8 @@ const MIGRATIONS = [
     { from: "Bat_VideoBatchFormat",      to: "Bat_BatchFormat", pack: PACK, mapWidgetValues: mapFromVideoBatchFormat },
     { from: "Bat_WanBatchFrameFormat",   to: "Bat_BatchFormat", pack: PACK, mapWidgetValues: mapFromWanFrameFormat },
     // ── easy-use → BAT (no core equivalent exists) ──────────────────────
-    { from: "easy showAnything",        to: "Bat_ShowAny",          pack: PACK, mapWidgetValues: enableFirst },
-    { from: "easy showTensorShape",     to: "Bat_ShowTensorShape",  pack: PACK, mapWidgetValues: enableFirst },
+    { from: "easy showAnything",        to: "Bat_ShowAny",          pack: PACK, mapWidgetValues: noWidgets },
+    { from: "easy showTensorShape",     to: "Bat_ShowTensorShape",  pack: PACK, mapWidgetValues: noWidgets },
     { from: "easy convertAnything",     to: "Bat_ConvertAny",       pack: PACK },
     { from: "easy compare",             to: "Bat_Compare",          pack: PACK },
     { from: "easy lengthAnything",      to: "Bat_ListLength",       pack: PACK },
