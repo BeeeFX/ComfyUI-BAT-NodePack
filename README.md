@@ -193,7 +193,7 @@ For Desktop, use its active `custom_nodes` folder. Downloading the repository ZI
 Install these with the Python environment that runs ComfyUI:
 
 - **EXR:** `python -m pip install OpenImageIO`, for EXR in Loader and Frame Picker. Other formats work without it.
-- **SeC:** `python -m pip install -r requirements.txt`. Restart after installation. The default model is about **7.35 GB** and downloads on first use. See [model setup](bat_sec/NOTICE.md#models).
+- **SeC:** `python -m pip install -r requirements.txt`. Restart after installation. The model (`SeC-4B-fp16.safetensors`, about **7.35 GB**) goes in `models/sams/`. It doesn't download by itself: place it by hand (the error names the command and the path), or connect **SeC Advanced Params** and turn on `auto_download`, which fetches a pinned revision and checks its sha256. See [model setup](bat_sec/NOTICE.md#models).
 
 - **SAM 3.1:** needs a ComfyUI with built-in SAM 3.1 (core 0.20.1 and later have it). Put `sam3.1_multiplex_fp16.safetensors` from [Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1) in `models/checkpoints`. Nothing to pip-install. The weights are under Meta's SAM Licence (commercial use allowed; military, weapons and ITAR uses prohibited).
 
@@ -201,7 +201,6 @@ Install these with the Python environment that runs ComfyUI:
 
 - **Pose:** needs `onnxruntime` in ComfyUI's Python (`python -m pip install onnxruntime-gpu`, or `onnxruntime` for CPU only). The weights (55–229 MB each, about 830 MB for all five) download on first use into `models/pose/`, from pinned URLs checked against a sha256; turn off `auto_download` to place them by hand (the error names the URL and the path). See [Pose details](#pose-details).
 
-To prevent the SeC model download, connect **SeC Advanced Params** and turn off `auto_download` before running.
 
 ### Pose details
 
@@ -217,6 +216,8 @@ To prevent the SeC model download, connect **SeC Advanced Params** and turn off 
 People and animals are found by YOLOX-L (`pose/yolox/yolox_l.onnx`, COCO's 80 classes; animals are its ten animal classes, so species COCO lacks may be missed). *Animal pose model trained on AP-10K (Yu et al., NeurIPS 2021), CC BY 4.0. Model weights by OpenMMLab (RTMPose), Apache-2.0.* The whole-body models were trained partly on COCO-WholeBody, whose annotations are for non-commercial research; the studio judges by the weights licence, and `models/pose/LICENSES.md` records that decision. The OpenMMLab models are published as zips: the node checks the zip's sha256, keeps its `end2end.onnx` under the name above, and checks that too. The models run on the GPU through onnxruntime's CUDA provider when it is available, otherwise on the CPU (`BAT_POSE_ORT_DEVICE=cpu` forces the CPU). ComfyUI's **Unload models** releases them.
 
 **Drawing.** The picture is the pack's own implementation of the standard pose format, written from the format's specification (point order, limb pairs, colours, widths), not from an existing drawing library. `line_scale` 1 is the standard look at the processing size (`resolution`); widths follow the output size, so a 4K output looks like the 512 px drawing scaled up. xinsr's SDXL pose ControlNet was trained with thicker sticks: use `line_scale` 2 at a `resolution` of 500–999 px and 3 at 1000–1999 px (`comfyui_controlnet_aux`'s `scale_stick_for_xinsr_cn` did the same, by the canvas's side). Nothing found on a frame gives a black frame.
+
+**Preview while a job runs.** Changing the model, resolution or frame in the preview needs the models again; while a job is running the preview waits for it instead of taking the GPU ("A job is running…"), then updates. Style, size and confidence changes redraw at once from the cached detections.
 
 **Animals.** When the detector finds no animal, the animal model tries the whole frame; if its points' mean confidence is under `confidence`, that frame is black, its keypoints are empty, and the node says "no animal found on frame N" in its preview bar (and a notification).
 
