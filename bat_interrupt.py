@@ -27,3 +27,19 @@ def check():
     """Raise if the user has hit Cancel. No-op outside ComfyUI."""
     if throw_exception_if_processing_interrupted is not None:
         throw_exception_if_processing_interrupted()
+
+
+class _NoBar:
+    def update(self, n=1):
+        pass
+
+
+def progress(total):
+    """A ComfyUI progress bar for `total` steps (the node's ring and the queue
+    bar), or a no-op outside ComfyUI. Call ``.update(1)`` once per step, next
+    to ``check()``."""
+    try:                                    # pragma: no cover - env dependent
+        import comfy.utils
+        return comfy.utils.ProgressBar(max(1, int(total)))
+    except Exception:                       # pragma: no cover
+        return _NoBar()
