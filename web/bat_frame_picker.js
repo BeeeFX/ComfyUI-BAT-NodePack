@@ -28,7 +28,7 @@ function debounce(fn, ms) {
 
 function makeGridWidget() {
     const root = document.createElement("div");
-    root.style.cssText = "display:flex;flex-direction:column;height:100%;width:100%;box-sizing:border-box;background:#0c0c0c;border:1px solid #2a2a2a;border-radius:4px;overflow:hidden;";
+    root.style.cssText = "position:relative;display:flex;flex-direction:column;height:100%;width:100%;box-sizing:border-box;background:#0c0c0c;border:1px solid #2a2a2a;border-radius:4px;overflow:hidden;";
 
     const bar = document.createElement("div");
     bar.style.cssText = "display:flex;align-items:center;gap:8px;padding:5px 8px;background:#161616;font:11px monospace;color:#bbb;";
@@ -53,15 +53,28 @@ function makeGridWidget() {
         try { localStorage.setItem("bat-frame-cell", slider.value); } catch (_) { /* storage disabled */ }
     });
 
-    root.append(bar, grid);
-    return { element: root, grid, label };
+    // Centred over the empty grid, like Crop's and SAM 3.1's: a fresh node
+    // used to open as a tall black pane with only "no source" in the bar.
+    const hint = document.createElement("div");
+    hint.style.cssText = "position:absolute;left:0;right:0;top:28px;bottom:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 20px;font:12px sans-serif;color:#9aa;pointer-events:none;";
+
+    root.append(bar, grid, hint);
+    return { element: root, grid, label, hint };
+}
+
+const HINT_NO_PATH = "Enter a video or a #### frame sequence in path to see its frames";
+
+/** Show `text` over the grid while it has no cells. */
+function setHint(preview, text) {
+    preview.hint.textContent = text;
+    preview.hint.style.display = preview.grid.childElementCount ? "none" : "flex";
 }
 
 async function fetchInfo(node) {
     const st = node._batFrame;
     if (!st) return;
     const path = st.pathW.value;
-    if (!path) { st.preview.label.textContent = "no source"; st.preview.grid.innerHTML = ""; return; }
+    if (!path) { st.preview.label.textContent = "no source"; st.preview.grid.innerHTML = ""; setHint(st.preview, HINT_NO_PATH); return; }
 
     // Sequence guard + abort. Counting a large sequence on NFS can take seconds,
     // so two overlapping lookups could resolve out of order and leave the grid
@@ -80,7 +93,7 @@ async function fetchInfo(node) {
         );
         const info = await r.json();
         if (seq !== st._seq) return;                 // superseded — drop it
-        if (!info.ok) { st.preview.label.textContent = info.error || "could not read source"; st.preview.grid.innerHTML = ""; st.frames = 0; return; }
+        if (!info.ok) { st.preview.label.textContent = info.error || "could not read source"; st.preview.grid.innerHTML = ""; st.frames = 0; setHint(st.preview, "No frames to show for this path"); return; }
         st.frames = info.frames || 0;
         st.type = info.type || "";
         buildGrid(node);
@@ -89,6 +102,7 @@ async function fetchInfo(node) {
         if (e && e.name === "AbortError") return;    // expected on supersede
         if (seq !== st._seq) return;
         st.preview.label.textContent = "lookup failed";
+        if (!st.preview.grid.childElementCount) setHint(st.preview, "No frames to show for this path");
     } finally {
         if (st._abort === ac) st._abort = null;
     }
@@ -102,6 +116,7 @@ function buildGrid(node) {
 
     const frames = st.frames || 0;
     st.preview.label.textContent = `${frames} frames · ${st.type || "—"}`;
+    setHint(st.preview, "No frames found");     // shown only while the grid is empty
     if (!frames) return;
 
     st._io = new IntersectionObserver((entries) => {
@@ -135,6 +150,7 @@ function buildGrid(node) {
         grid.appendChild(cell);
         st._io.observe(cell);
     }
+    st.preview.hint.style.display = "none";
 }
 
 function selectFrame(node, i) {
@@ -181,8 +197,12 @@ app.registerExtension({
             const preview = makeGridWidget();
             // Dual-mode sizing — the contact-sheet grid is flex:1 inside a
             // height:100% root, so it had no height source under Nodes 2.0.
+            // 280: about three rows of thumbnails at the default size; 520
+            // opened a ~650 px node that was an empty black pane until a path
+            // was set. maxHeight keeps the old ceiling (520 x 3) so a node
+            // saved dragged tall still fills with the grid.
             addBatDOMWidget(this, "frame_grid", "frame_grid", preview.element, {
-                minWidth: 420, height: 520, growable: true,
+                minWidth: 420, height: 280, growable: true, maxHeight: 1560,
             });
 
             // `_seq` stamps each fetchInfo() call so a slow response for an old
@@ -206,7 +226,7 @@ app.registerExtension({
             const origFrameCb = frameW.callback;
             frameW.callback = function (v) { origFrameCb?.apply(this, arguments); highlightSelected(node); };
 
-            clampNodeSize(this, 420, 520);
+            clampNodeSize(this, 420, 280);
             queueMicrotask(() => fetchInfo(this));
             return r;
         };
