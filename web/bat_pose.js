@@ -248,6 +248,14 @@ function buildViewer(node) {
             if (r.status === 409) {
                 state.token = null;
                 state.status = "Run the node to preview (the cached frame is gone).";
+            } else if (r.status === 423) {
+                // A job is running and this change needs the models again:
+                // the server won't take the GPU from it. Try again shortly.
+                let msg = "A job is running; the preview updates after it.";
+                try { msg = (await r.json()).error || msg; } catch (_) {}
+                state.status = msg;
+                clearTimeout(state.retryTimer);
+                state.retryTimer = setTimeout(() => { if (isNodeAlive(node)) render(); }, 4000);
             } else if (!r.ok) {
                 let msg = `HTTP ${r.status}`;
                 try { msg = (await r.json()).error || msg; } catch (_) {}
