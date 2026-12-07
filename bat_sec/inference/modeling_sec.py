@@ -599,10 +599,20 @@ class SeCModel(PreTrainedModel):
                     frame_cache[frame_idx] = Image.open(video_paths[frame_idx]).convert('RGB')
                 current_img = frame_cache[frame_idx]
 
-                if frame_idx - 1 not in frame_cache:
-                    frame_cache[frame_idx - 1] = Image.open(video_paths[frame_idx-1]).convert('RGB')
-                last_img = frame_cache[frame_idx - 1]
-                flags = [is_scene_change_hsv(current_img, last_img)]
+                # BAT fix (Dec 2026): compare with the frame processed just
+                # BEFORE this one. Upstream always used frame_idx - 1, which
+                # going backward is the frame processed NEXT: the re-grounding
+                # fired one frame early and missed the first frame of the new
+                # shot, so backward passes crossed cuts like plain SAM2. At
+                # frame 0 it also read video_paths[-1], the clip's last frame.
+                prev_idx = frame_idx + 1 if reverse else frame_idx - 1
+                if 0 <= prev_idx < len(video_paths):
+                    if prev_idx not in frame_cache:
+                        frame_cache[prev_idx] = Image.open(video_paths[prev_idx]).convert('RGB')
+                    last_img = frame_cache[prev_idx]
+                    flags = [is_scene_change_hsv(current_img, last_img)]
+                else:
+                    flags = [False]
                 if len(mllm_memory) > mllm_memory_size:
                     _mllm_memory = [mllm_memory[0]] + mllm_memory[-(mllm_memory_size-1):]
                 else:
