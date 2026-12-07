@@ -111,7 +111,14 @@ def _mask_seed(input_mask, index, height, width):
     """Pick the annotation frame's mask out of an optional MASK input."""
     if input_mask is None:
         return None
-    m = input_mask if input_mask.ndim == 3 else input_mask.unsqueeze(0)
+    m = input_mask
+    if m.ndim == 4:
+        # A MASK that picked up a channel axis on the way ([B,H,W,1] from an
+        # image-to-mask, [B,1,H,W] from a torch node): drop it. Unsqueezing it
+        # made a 5-D tensor and interpolate failed.
+        m = m[..., 0] if m.shape[-1] == 1 else m[:, 0]
+    elif m.ndim == 2:
+        m = m.unsqueeze(0)
     m = m[min(index, m.shape[0] - 1)].float()
     if m.shape != (height, width):
         m = F.interpolate(m[None, None], size=(height, width), mode="bilinear", align_corners=False)[0, 0]
@@ -484,7 +491,7 @@ def run_frame(token, index, kind, max_dim):
         f = rt.RUNS.frame(token, index)
         if f is None:
             return None, None
-        arr = (f[..., :3].float().clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
+        arr = (rt.rgb3(f).float().clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
         img = Image.fromarray(arr, "RGB")
         fmt, ctype = "JPEG", "image/jpeg"
     scale = min(1.0, max_dim / max(img.size))
