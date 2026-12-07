@@ -204,6 +204,11 @@ class VaceBatchTool:
         if premultiply:
             m = masks.unsqueeze(-1).clamp(0.0, 1.0)
             m[keep_plate] = 0.0
-            images = images * (1.0 - m) + fc * m
+            # In place, a few frames at a time: `images` is this node's own
+            # buffer, and the one-line form made three full-batch temporaries
+            # (~4x the batch at peak). Same arithmetic, same result.
+            for s in range(0, images.shape[0], 16):
+                ms = m[s:s + 16]
+                images[s:s + 16] = images[s:s + 16] * (1.0 - ms) + fc * ms
 
         return (images, masks)
