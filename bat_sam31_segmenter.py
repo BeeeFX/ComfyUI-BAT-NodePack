@@ -356,7 +356,10 @@ class BatSam31TrackSink:
     FUNCTION = "sink"
     OUTPUT_NODE = True
     CATEGORY = "BAT/Segmentation"
-    DEPRECATED = True          # keeps it out of node search
+    # DEV_ONLY, not DEPRECATED: hidden from search and the node library (core
+    # nodeDefStore 'core.dev_only' filter) without the [DEPR] badge, and still
+    # loadable from any workflow that carries it.
+    DEV_ONLY = True
     DESCRIPTION = "Internal to 🦇 SAM 3.1 Segmenter's ▶ Track button. Not for direct use."
 
     def sink(self, masks, preview=None):
