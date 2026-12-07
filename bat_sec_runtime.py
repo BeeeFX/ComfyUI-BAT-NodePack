@@ -926,6 +926,19 @@ def parse_preview_mode(mode):
     return rgb, alpha
 
 
+def preview_output(frames, masks, mode, prompt, slot=1):
+    """The segmenters' `preview` IMAGE output: the overlay when something
+    reads it, else a 1x1 stub. The overlay is a second full batch (30 GB on
+    4K x 300); bat_prompt_hooks keys the cache on whether it's wired."""
+    try:
+        from .bat_prompt_hooks import output_wanted
+    except Exception:              # loaded outside the package (tests)
+        output_wanted = None
+    if output_wanted is not None and not output_wanted(prompt, slot):
+        return torch.zeros((1, 1, 1, 3), dtype=torch.float32)
+    return draw_mask_overlay(frames, masks, mode)
+
+
 def draw_mask_overlay(frames, masks, mode=MASK_PREVIEW_DEFAULT):
     """Composite ``masks`` over ``frames`` as a ComfyUI IMAGE batch.
 
@@ -1293,6 +1306,7 @@ def segment(
                                   editor_size, annotation_frame_idx)
     points, labels, bbox_coords, mask_prompt = prompts
     num_frames, height, width = frames.shape[0], frames.shape[1], frames.shape[2]
+
 
     # propagate_in_video treats max_frame_num_to_track as "frames BEYOND
     # the start frame" (it iterates start..start+max inclusive), so -1 has

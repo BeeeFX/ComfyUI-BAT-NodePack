@@ -103,8 +103,14 @@ prompt = {
 }
 out = json.loads(ctx.eval(f"JSON.stringify(trimPrompt({json.dumps(prompt)}, ['3']))"))
 check("keeps node + ancestors + sink only", sorted(out) == ["1", "2", "3", "bat_sam31_track_0"], sorted(out))
-check("sink wired to masks output", out["bat_sam31_track_0"] == {"class_type": "Bat_Sam31TrackSink",
-                                                                "inputs": {"masks": ["3", 0]}})
+check("sink wired to masks, and to preview because the full graph reads it",
+      out["bat_sam31_track_0"] == {"class_type": "Bat_Sam31TrackSink",
+                                   "inputs": {"masks": ["3", 0], "preview": ["3", 1]}},
+      out["bat_sam31_track_0"])
+no_prev = {k: v for k, v in prompt.items() if k != "4"}
+out2 = json.loads(ctx.eval(f"JSON.stringify(trimPrompt({json.dumps(no_prev)}, ['3']))"))
+check("no preview reader in the full graph: the sink reads masks only",
+      out2["bat_sam31_track_0"]["inputs"] == {"masks": ["3", 0]}, out2["bat_sam31_track_0"])
 check("a 2-item widget value with a string tail is not a link", "1" in out and out["3"]["inputs"]["prompt_state"] == "[1, 2]")
 out = json.loads(ctx.eval(f"JSON.stringify(trimPrompt({json.dumps(prompt)}, ['6:7']))"))
 check("subgraph path id", sorted(out) == ["5", "6:7", "bat_sam31_track_0"], sorted(out))

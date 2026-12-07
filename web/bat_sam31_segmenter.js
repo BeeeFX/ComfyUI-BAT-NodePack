@@ -238,7 +238,16 @@ function trimPrompt(output, ids) {
             if (Array.isArray(v) && v.length === 2 && typeof v[1] === "number") stack.push(String(v[0]));
         }
     }
-    ids.forEach((id, n) => { keep[`bat_sam31_track_${n}`] = { class_type: SINK_TYPE, inputs: { masks: [id, 0] } }; });
+    // The sink also reads `preview` when the full graph does, so this prompt
+    // and the next full queue agree on what the node must build (the output
+    // pruning is part of its cache key): the full run is then a cache hit.
+    const readsPreview = (id) => Object.values(output).some((n) => Object.values(n?.inputs || {})
+        .some((v) => Array.isArray(v) && v.length === 2 && String(v[0]) === String(id) && v[1] === 1));
+    ids.forEach((id, n) => {
+        const inputs = { masks: [id, 0] };
+        if (readsPreview(id)) inputs.preview = [id, 1];
+        keep[`bat_sam31_track_${n}`] = { class_type: SINK_TYPE, inputs };
+    });
     return keep;
 }
 

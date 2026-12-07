@@ -61,6 +61,13 @@ _PRUNED_GROUPS = {
     # of the whole clip when no control video is connected.
     "Bat_BatchFormat":       ((2,),),
     "Bat_WanBatchFormat":    ((2,),),
+    # SeC / SAM 3.1 Segmenter: preview (slot 1), the mask overlaid on the clip.
+    "Bat_SecSegmenter":      ((1,),),
+    "Bat_Sam31Segmenter":    ((1,),),
+    # Merge Mattes: added, removed, trust_zone (debug outputs).
+    "Bat_MergeMattes":       ((1,), (2,), (3,)),
+    # Despill: premultiplied, comp.
+    "Bat_Despill":           ((1,), (2,)),
     "Bat_Loader":            ((2,), (3, 4, 5, 6)),
     "Bat_VideoLoader":       ((2,),),
     "Bat_AdvancedBlend":     ((0,), (1,), (2,)),

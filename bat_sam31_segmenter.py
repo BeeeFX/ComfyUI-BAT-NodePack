@@ -50,7 +50,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from . import bat_sam31_runtime as rt
-from .bat_sec_runtime import MASK_PREVIEW_DEFAULT, MASK_PREVIEW_MODES, draw_mask_overlay
+from .bat_sec_runtime import MASK_PREVIEW_DEFAULT, MASK_PREVIEW_MODES, preview_output
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +164,9 @@ class BatSam31Segmenter:
                     "tooltip": "Optional 🦇 SAM 3.1 Advanced Params node. Unconnected = defaults.",
                 }),
             },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether `preview` is read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE")
@@ -192,7 +195,8 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
 """
 
     def segment(self, frames, mode, text_prompt, frame_index_select, detect_new_objects,
-                mask_preview=MASK_PREVIEW_DEFAULT, prompt_state="", input_mask=None, advanced=None):
+                mask_preview=MASK_PREVIEW_DEFAULT, prompt_state="", input_mask=None, advanced=None,
+                prompt=None):
         if frames is None or frames.ndim != 4 or frames.shape[0] == 0:
             raise ValueError("frames must be a non-empty [batch, height, width, channels] batch.")
         settings = resolve(advanced)
@@ -216,7 +220,7 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
             token = rt.RUNS.register(frames, masks, {"k": k, "mode": mode, "empty": True})
             ui = {"token": [token], "w": [W], "h": [H], "frame_count": [N], "annotation": [k],
                   "note": [note]}
-            return {"ui": ui, "result": (masks, draw_mask_overlay(frames, masks, mask_preview))}
+            return {"ui": ui, "result": (masks, preview_output(frames, masks, mask_preview, prompt))}
 
         model = rt.get_model(settings["model_file"])
         net, device, dtype = model.prepare()
@@ -257,7 +261,7 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
 
         token = rt.RUNS.register(frames, masks, {"k": k, "mode": mode})
         ui = {"token": [token], "w": [W], "h": [H], "frame_count": [N], "annotation": [k]}
-        return {"ui": ui, "result": (masks, draw_mask_overlay(frames, masks, mask_preview))}
+        return {"ui": ui, "result": (masks, preview_output(frames, masks, mask_preview, prompt))}
 
 
 class BatSam31AdvancedParams:
@@ -336,7 +340,10 @@ class BatSam31TrackSink:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"masks": ("MASK",)}}
+        # `preview` is wired by ▶ Track exactly when the full graph reads the
+        # segmenter's preview, so both prompts carry the same consumer key in
+        # bat_prompt_hooks and the full queue gets a cache hit.
+        return {"required": {"masks": ("MASK",)}, "optional": {"preview": ("IMAGE",)}}
 
     RETURN_TYPES = ()
     FUNCTION = "sink"
@@ -345,7 +352,7 @@ class BatSam31TrackSink:
     DEPRECATED = True          # keeps it out of node search
     DESCRIPTION = "Internal to 🦇 SAM 3.1 Segmenter's ▶ Track button. Not for direct use."
 
-    def sink(self, masks):
+    def sink(self, masks, preview=None):
         return {}
 
 

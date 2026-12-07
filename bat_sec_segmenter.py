@@ -99,6 +99,9 @@ class BatSecSegmenter:
                     "tooltip": "Optional 🦇 SeC Advanced Params node. Unconnected = defaults.",
                 }),
             },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether `preview` is read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE")
@@ -209,7 +212,7 @@ device, tracking direction and the rest.
     def segment(self, frames, points_store, coordinates, neg_coordinates, bbox_store,
                 bboxes, width, height, frame_index_select, auto_unload_model,
                 mask_preview=rt.MASK_PREVIEW_DEFAULT, advanced=None, input_mask=None,
-                unique_id=None):
+                unique_id=None, prompt=None):
         # Prompts first, model second: checking them costs nothing, the 4B
         # build ~40 s. With nothing to seed from, hand the editor the clip so
         # the artist can place the point, then stop with the same message.
@@ -278,5 +281,5 @@ device, tracking direction and the rest.
             # The strip is up to 240 JPEGs (15-20 MB); kept out of the prompt
             # history via a sidecar file that web/bat_ui_ref.js resolves.
             "ui": stash_ui(self._preview_payload(frames)),
-            "result": (masks, rt.draw_mask_overlay(frames, masks, mask_preview)),
+            "result": (masks, rt.preview_output(frames, masks, mask_preview, prompt)),
         }
