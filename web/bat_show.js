@@ -40,7 +40,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, refreshBatLayout } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, refreshBatLayout } from "./bat_node_layout.js";
 import { batReplayLastExecution } from "./bat_lifecycle.js";
 
 const NODE_TYPES = ["Bat_ShowAny", "Bat_ShowTensorShape", "Bat_WanContextCalculator"];
@@ -49,6 +49,9 @@ const READOUTS = ["Bat_ShowAny", "Bat_ShowTensorShape"];
 const PLACEHOLDER = "— not run yet —";
 /** Characters drawn in the panel; Copy still copies the full text. */
 const DISPLAY_CAP = 20000;
+/** A freshly placed node: wide enough for its title and a line of text.
+ * Only a floor, applied before configure(), so saved sizes win. */
+const DEFAULT_SIZE = [400, 220];
 
 // LiteGraph node modes (LGraphEventMode).
 const MODE_ALWAYS = 0;
@@ -56,11 +59,25 @@ const MODE_NEVER = 2;   // muted
 const MODE_BYPASS = 4;
 
 function buildPanel(node) {
+    // A column: a slim header row holding Copy, then the text filling the rest.
+    // Flex with min-height 0 is what keeps the text box inside the node at any
+    // size (height:100% under an extra row overflowed the node's bottom edge),
+    // and the header keeps Copy off the text instead of floating over it.
     const wrap = document.createElement("div");
     Object.assign(wrap.style, {
-        position: "relative",
+        display: "flex",
+        flexDirection: "column",
+        gap: "3px",
         width: "100%",
         height: "100%",
+        boxSizing: "border-box",
+        overflow: "hidden",
+    });
+    const header = document.createElement("div");
+    Object.assign(header.style, {
+        display: "flex",
+        justifyContent: "flex-end",
+        flex: "0 0 auto",
     });
 
     const el = document.createElement("pre");
@@ -69,7 +86,8 @@ function buildPanel(node) {
         padding: "6px 8px",
         overflow: "auto",
         width: "100%",
-        height: "100%",
+        flex: "1 1 auto",
+        minHeight: "0",
         boxSizing: "border-box",
         whiteSpace: "pre-wrap",
         wordBreak: "break-word",
@@ -88,10 +106,7 @@ function buildPanel(node) {
     copy.textContent = "Copy";
     copy.title = "Copy the full text (not only what the panel shows)";
     Object.assign(copy.style, {
-        position: "absolute",
-        top: "4px",
-        right: "14px",
-        padding: "1px 7px",
+        padding: "1px 8px",
         font: "10px/1.6 sans-serif",
         color: "var(--input-text, #ddd)",
         background: "var(--comfy-menu-bg, #2a2a2a)",
@@ -107,12 +122,13 @@ function buildPanel(node) {
         copyText(node._batShowFull ?? el.textContent, copy);
     });
 
+    header.appendChild(copy);
+    wrap.appendChild(header);
     wrap.appendChild(el);
-    wrap.appendChild(copy);
 
     const widget = addBatDOMWidget(node, "bat_show_text", "bat_show", wrap, {
         minWidth: 240,
-        height: 120,
+        height: 144,             // header row (Copy) + ~120 px of text
         growable: true,
         maxHeight: 520,
     });
@@ -328,6 +344,9 @@ app.registerExtension({
             const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
             try {
                 buildPanel(this);
+                // Runs before configure(): a saved workflow's own size is
+                // applied afterwards, so this only shapes a new node.
+                clampNodeSize(this, DEFAULT_SIZE[0], DEFAULT_SIZE[1]);
             } catch (e) {
                 console.error("[BAT.show] could not build panel:", e);
             }

@@ -169,6 +169,7 @@ JS_PRELUDE = """
     var app = {registerExtension: function(o){ __ext = o; }};
     function addBatDOMWidget(node, name){ return {name: name}; }
     function refreshBatLayout(){}
+    function clampNodeSize(node, w, h){ node._clamped = [w, h]; }
 
     // A stand-in for LGraphNode.prototype.configure: copies the saved fields.
     var base = {configure: function(info){
@@ -312,6 +313,18 @@ def test_js():
     check("Copy keeps the full text", js("n7._batShowFull.length") == 30000)
     check("there is a Copy button",
           js("__els.some(function(e){ return e.tag === 'button' && e.textContent === 'Copy'; })"))
+
+    # Layout (Baptiste, 7 Dec: the node opened ~180 px wide, Copy sat on the
+    # text, the box ran past the node's bottom).
+    print("  layout")
+    check("a new node gets a sensible default size (a floor, before configure)",
+          js("JSON.stringify(n7._clamped)") == "[400,220]", js("JSON.stringify(n7._clamped)"))
+    check("Copy sits in a header row, not floating over the text",
+          js("""(function(){ var b = __els.filter(function(e){ return e.tag === 'button'; }).pop();
+                 return b.style.position !== 'absolute'; })()"""))
+    check("the text box flexes inside the node (no height:100% overflow)",
+          js("""(function(){ var p = n7._batShowEl;
+                 return p.style.flex === '1 1 auto' && p.style.minHeight === '0' && !p.style.height; })()"""))
 
     js("calc.onExecuted({text: ['WAN sliding-context analysis']});")
     check("the context calculator's report is still shown as-is",
