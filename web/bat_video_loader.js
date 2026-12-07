@@ -1179,7 +1179,10 @@ app.registerExtension({
                 try {
                     app.extensionManager?.toast?.add?.({
                         severity: "warn",
-                        summary: `🦇 Video Loader${this.title ? ` · ${this.title}` : ""}`,
+                        // The node's own title only when the artist renamed it:
+                        // a fresh node's title IS "🦇 Video Loader".
+                        summary: (this.title && !/Video Loader$/.test(this.title))
+                            ? `🦇 Video Loader · ${this.title}` : "🦇 Video Loader",
                         detail: text, life: 8000,
                     });
                 } catch (_) { /* no toast service: the console line below stays */ }
