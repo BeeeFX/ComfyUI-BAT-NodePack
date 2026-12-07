@@ -33,7 +33,23 @@ from .bat_types import ANY, describe
 _FALSEY = {"", "0", "false", "no", "off", "none", "null"}
 
 
+def _scalar(value):
+    """A one-element numpy / torch value as its Python number (np.float32(3),
+    a 0-dim tensor, a [1] array); anything else unchanged. Those reached the
+    converters from other packs' nodes and were refused as "not a number"."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    try:
+        n = value.numel() if hasattr(value, "numel") else getattr(value, "size", None)
+        if n == 1 and hasattr(value, "item"):
+            return value.item()
+    except Exception:
+        pass
+    return value
+
+
 def _to_float(value) -> float:
+    value = _scalar(value)
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     if isinstance(value, (int, float)):
@@ -47,6 +63,7 @@ def _to_float(value) -> float:
 
 
 def _to_int(value) -> int:
+    value = _scalar(value)
     if isinstance(value, bool):
         return 1 if value else 0
     if isinstance(value, int):
@@ -82,6 +99,8 @@ def _exact_int(value):
 
 
 def _to_bool(value) -> bool:
+    # Unwrapped first: np.float32(0) is "not None", so it came out True.
+    value = _scalar(value)
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):

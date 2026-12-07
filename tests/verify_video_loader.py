@@ -175,6 +175,11 @@ def make_clip_with_audio(directory, name="withaudio.mov"):
 # 1. IS_CHANGED
 # ---------------------------------------------------------------------------
 
+def _result(res):
+    """A node return: the plain tuple, or {"ui", "result"} when it warns."""
+    return res["result"] if isinstance(res, dict) else res
+
+
 def test_is_changed(clip):
     IC = vl.VideoLoader.IS_CHANGED
 
@@ -318,11 +323,11 @@ def test_trim(clip):
 
     def n(start, end, stride):
         vl._FRAME_CACHE.clear()
-        return node.load(clip, start, end, stride)[0].shape[0]
+        return _result(node.load(clip, start, end, stride))[0].shape[0]
 
     def rate(start, end, stride):
         vl._FRAME_CACHE.clear()
-        return node.load(clip, start, end, stride)[3]
+        return _result(node.load(clip, start, end, stride))[3]
 
     check("end_frame=-1 loads to the end", n(0, -1, 1) == FRAMES)
     check("end_frame past the end clamps", n(0, 999, 1) == FRAMES)
@@ -331,6 +336,13 @@ def test_trim(clip):
     check("stride over a sub-range", n(1, 8, 2) == 4)
     check("end < start yields one frame", n(6, 2, 1) == 1)
     check("start past the end clamps to the last frame", n(999, -1, 1) == 1)
+    vl._FRAME_CACHE.clear()
+    past = node.load(clip, 999, -1, 1)
+    check("...and says so on the node (ui warning)",
+          isinstance(past, dict) and "past the end" in past["ui"]["bat_warning"][0],
+          str(past)[:120])
+    vl._FRAME_CACHE.clear()
+    check("a normal load carries no warning", not isinstance(node.load(clip, 0, -1, 1), dict))
     check("stride 0 is treated as 1", n(0, -1, 0) == FRAMES)
 
     # frame_rate describes the LOADED batch, so a stride divides it — encode

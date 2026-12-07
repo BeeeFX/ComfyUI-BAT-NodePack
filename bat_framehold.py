@@ -332,6 +332,11 @@ class BatFramehold:
 
     def run(self, images, frames, unique_id=None):
         n = images.shape[0]
+        if n == 0:
+            # Every index resolved to -1 and index_select failed: an empty
+            # batch has no frame to pick, so pass it on as it is.
+            logger.warning("Bat_Framehold: the input batch is empty; passing it through.")
+            return {"ui": {}, "result": (images, 0)}
         idxs = _parse_frames(frames, n)
 
         ui = {}

@@ -408,6 +408,27 @@ def test_preview_reference_and_memo():
           len(cache) == before, f"{before} -> {len(cache)} entries")
 
 
+def test_preview_halves_match_at_scale_1():
+    """At scale 1 the two halves hold the same pixels, so they must look the
+    same: one display filter for both, whatever the zoom and magnify setting.
+    (The unscaled half used to get lanczos while the rescaled half got
+    nearest, so scale 1 looked pixelated on the rescaled side.)"""
+    src = _plate(120, 160, seed=9)
+    entry = {"frame": src, "batch": None, "meta": {"frame": 0}}
+    p = rescale.params_from_request({"mode": "scale", "scale": 1.0})
+    for magnify in ("nearest", "smooth"):
+        for label, roi, out in (("zoomed in", [40, 30, 32, 24], (256, 192)),
+                                ("fit", [0, 0, 160, 120], (80, 60))):
+            u8, info = rescale.render_pair(entry, p, roi, out[0], out[1], 0, magnify=magnify)
+            top, bottom = u8[:out[1]], u8[out[1]:]
+            # Lanczos enlargement from two slab offsets can round one 8-bit
+            # level apart; nearest and area are exact.
+            tol = 1 if (magnify == "smooth" and label == "zoomed in") else 0
+            check(f"scale 1, {magnify}, {label}: both halves identical",
+                  int(abs(top.astype(int) - bottom.astype(int)).max()) <= tol and info["psnr"] is None,
+                  f"max diff {int(abs(top.astype(int) - bottom.astype(int)).max())}, psnr {info['psnr']}")
+
+
 # ---------------------------------------------------------------------------
 # 4c. The ringing control and the mask output
 # ---------------------------------------------------------------------------
@@ -644,6 +665,7 @@ if __name__ == "__main__":
     test_plan_size_parity()
     test_divider_hit_test()
     test_preview_reference_and_memo()
+    test_preview_halves_match_at_scale_1()
     test_ringing_and_mask()
     test_legacy_ringing_restore()
     test_wheel_capture_mark()
