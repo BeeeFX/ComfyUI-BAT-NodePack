@@ -32,15 +32,16 @@ import base64
 import hashlib
 import json
 import logging
-import math
 from io import BytesIO
 
 import numpy as np
 import torch
 from PIL import Image
 
+from . import bat_interrupt as _interrupt
 from .bat_easing import apply_ease, ease_name
 from .bat_hdr_preview import hdr_tile
+from .bat_strip import preview_strip
 from .bat_ui_ref import stash_ui
 
 # Re-use the grade math from the static node so the two stay in lockstep.
@@ -247,8 +248,13 @@ class BatAnimatedGrade:
             else:
                 runs.append([f, f + 1, params, key])
 
-        out_frames = []
+        # Each run is written into one preallocated output; collecting the runs
+        # and torch.cat-ing them held the graded clip twice when keyframes
+        # animate (one run per frame).
+        out = None
+        bar = _interrupt.progress(n)
         for start, stop, params, _key in runs:
+            _interrupt.check()
             batch_img = image[start:stop]
             batch_mask = None
             if mask is not None:
@@ -273,21 +279,22 @@ class BatAnimatedGrade:
                 clamp_black=bool(params["clamp_black"]),
                 lift_mode=str(lift_mode),
             )
-            out_frames.append(graded)
-        out = (out_frames[0] if len(out_frames) == 1
-               else torch.cat(out_frames, dim=0)).contiguous()
+            if len(runs) == 1:
+                out = graded
+            else:
+                if out is None:
+                    out = torch.empty((n,) + tuple(graded.shape[1:]), dtype=graded.dtype,
+                                      device=graded.device)
+                out[start:stop] = graded
+            bar.update(stop - start)
+        out = out.contiguous()
 
         # Push input frames as base64 JPEGs so the JS editor can scrub
         # through them in the canvas (same payload contract as
         # Bat_Roto / Bat_AnimatedCrop).
-        frames_b64 = []
-        max_preview_frames = 240
-        # ceil, not floor: n // 240 is 1 for anything under 480 frames, so the
-        # "cap" let up to 479 thumbnails through.
-        stride = max(1, math.ceil(n / max_preview_frames))
-        for i in range(0, n, stride):
-            arr = (image[i].clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
-            frames_b64.append(_b64_jpeg(arr))
+        # Shared with Roto / Animated Crop, and reused while the input batch
+        # is the same one: a keyframe edit no longer re-encodes the strip.
+        frames_b64, stride = preview_strip(image)
 
         ui = {
             "frames": frames_b64,

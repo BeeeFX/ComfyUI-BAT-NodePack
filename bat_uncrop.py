@@ -32,6 +32,20 @@ except Exception:
         "falls back to core's 8-bit resize", exc_info=True)
     _float_resize = None
 try:
+    from . import bat_interrupt as _interrupt
+except Exception:                          # loaded outside the package (tests)
+    class _interrupt:                      # noqa: N801 - stands in for the module
+        @staticmethod
+        def check():
+            pass
+
+        @staticmethod
+        def progress(total):
+            class _Bar:
+                def update(self, n=1):
+                    pass
+            return _Bar()
+try:
     from comfy.utils import common_upscale as _common_upscale
     _HAS_COMMON_UPSCALE = True
 except Exception:
@@ -286,8 +300,6 @@ class BatUncrop:
             m = _feather_rect_mask(H, W, paste_x, paste_y, paste_w, paste_h,
                                    feather_px, device, dtype)
             m_batch = m.expand(target_n, H, W)
-            m4 = m_batch.unsqueeze(-1)
-            paste_canvas = torch.zeros_like(base)
             # Bounds-safe blit: the paste rect can start off the top/left edge
             # (negative paste_x/y) or run past the right/bottom when the crop
             # was made with constrain_to_canvas off. Clip the destination slice
@@ -298,16 +310,22 @@ class BatUncrop:
             src_y0 = max(0, paste_y)
             src_x1 = min(W, paste_x + paste_w)
             src_y1 = min(H, paste_y + paste_h)
+            # The mask is zero outside that same clipped rect, so the blend only
+            # has to happen inside it, in place on `base` (already a copy).
+            # Blending the whole plate built a full-size paste canvas and two
+            # full-size temporaries: ~5x the plate batch at peak.
+            # No [0,1] clamp on the composite (here or below): it clipped the
+            # WHOLE plate, so an EXR lost every highlight, even outside the rect.
+            out = base
             if src_x1 > src_x0 and src_y1 > src_y0:
                 dst_x0 = src_x0 - paste_x
                 dst_y0 = src_y0 - paste_y
-                paste_canvas[:, src_y0:src_y1, src_x0:src_x1, :] = \
-                    paste[:, dst_y0:dst_y0 + (src_y1 - src_y0),
-                             dst_x0:dst_x0 + (src_x1 - src_x0), :]
-            # No [0,1] clamp on the composite (here or below): it clipped the
-            # WHOLE plate, so an EXR lost every highlight, even outside the rect.
-            out = base * (1.0 - m4) + paste_canvas * m4
-            return (out.contiguous(), m_batch.contiguous())
+                region = out[:, src_y0:src_y1, src_x0:src_x1, :]
+                mr = m[:, src_y0:src_y1, src_x0:src_x1].unsqueeze(-1)
+                pr = paste[:, dst_y0:dst_y0 + (src_y1 - src_y0),
+                              dst_x0:dst_x0 + (src_x1 - src_x0), :]
+                region.copy_(region * (1.0 - mr) + pr * mr)
+            return (out, m_batch.contiguous())
 
         # Rotated path: paste the (paste_w × paste_h) image rotated about the
         # crop rect's centre. The paste is always centred on the rect centre
@@ -385,8 +403,11 @@ class BatUncrop:
 
         ph, pw = int(proc.shape[1]), int(proc.shape[2])
 
-        out_frames = []
-        out_masks = []
+        # Frames are composited straight into `base` (already the output's
+        # copy of the plate) and masks into one preallocated batch. Collecting
+        # per-frame results and torch.cat-ing them held the clip three times.
+        m_out = torch.zeros(target_n, H, W, device=device, dtype=dtype)
+        bar = _interrupt.progress(target_n)
 
         # Pixel grid for the rotated path, built ONCE. It depends only on
         # (H, W, device, dtype) — the per-frame rect centre and angle are applied
@@ -407,6 +428,8 @@ class BatUncrop:
             return g
 
         for i in range(target_n):
+            _interrupt.check()
+            bar.update(1)
             # Per-frame rect; clamp index in case `per_frame` is shorter
             # than the batch (caller may have padded the image batch
             # after the crop node — we hold the last rect, like the
@@ -447,10 +470,9 @@ class BatUncrop:
                 # Axis-aligned fast path for this frame.
                 m = _feather_rect_mask(H, W, paste_x, paste_y, paste_w, paste_h,
                                        feather_px, device, dtype)
-                m4 = m.unsqueeze(-1)
-                paste_canvas = torch.zeros_like(base_i)
                 # Clip the paste region to the canvas so out-of-bounds rects
-                # don't blow up the slice.
+                # don't blow up the slice. The mask is zero outside it, so
+                # only that region is blended (in place, as in the static path).
                 src_x0 = max(0, paste_x)
                 src_y0 = max(0, paste_y)
                 src_x1 = min(W, paste_x + paste_w)
@@ -458,12 +480,12 @@ class BatUncrop:
                 dst_x0 = src_x0 - paste_x
                 dst_y0 = src_y0 - paste_y
                 if src_x1 > src_x0 and src_y1 > src_y0:
-                    paste_canvas[:, src_y0:src_y1, src_x0:src_x1, :] = \
-                        paste[:, dst_y0:dst_y0 + (src_y1 - src_y0),
-                                 dst_x0:dst_x0 + (src_x1 - src_x0), :]
-                frame_out = base_i * (1.0 - m4) + paste_canvas * m4
-                out_frames.append(frame_out)
-                out_masks.append(m)
+                    region = base_i[:, src_y0:src_y1, src_x0:src_x1, :]
+                    mr = m[:, src_y0:src_y1, src_x0:src_x1].unsqueeze(-1)
+                    pr = paste[:, dst_y0:dst_y0 + (src_y1 - src_y0),
+                                  dst_x0:dst_x0 + (src_x1 - src_x0), :]
+                    region.copy_(region * (1.0 - mr) + pr * mr)
+                m_out[i] = m[0]
                 continue
 
             # Rotated path: same math as the scalar branch but for one frame.
@@ -494,10 +516,7 @@ class BatUncrop:
             m_batch = m_sampled[:, 0].clamp(0, 1)
             m4 = m_batch.unsqueeze(-1)
 
-            frame_out = base_i * (1.0 - m4) + paste_canvas * m4
-            out_frames.append(frame_out)
-            out_masks.append(m_batch)
+            base_i.copy_(base_i * (1.0 - m4) + paste_canvas * m4)
+            m_out[i] = m_batch[0]
 
-        out = torch.cat(out_frames, dim=0).contiguous()
-        m_out = torch.cat(out_masks, dim=0).contiguous()
-        return (out, m_out)
+        return (base, m_out)

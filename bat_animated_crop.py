@@ -49,8 +49,6 @@ import hashlib
 import json
 import logging
 import math
-import os
-from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import numpy as np
@@ -69,9 +67,11 @@ from .bat_crop import (
     _make_crop_grid,
     _rotated_rect_mask,
     _snap,
+    _wants_rect_mask,
     constrain_rotated_rect,
 )
 from .bat_easing import apply_ease, ease_name
+from .bat_strip import preview_strip
 from .bat_ui_ref import stash_ui
 
 logger = logging.getLogger("[Bat_AnimatedCrop]")
@@ -219,7 +219,7 @@ def _crop_axis_chunk(image, in_mask, rect_mask, rects, idx, w, h, fill):
         dst_y0 = src_y0 - iy
         overlap = src_x1 > src_x0 and src_y1 > src_y0
         crops.append(_extract_axis_aligned(image[a:b], ix, iy, w, h, fill))
-        if overlap:
+        if overlap and rect_mask is not None:
             rect_mask[a:b, src_y0:src_y1, src_x0:src_x1] = 1.0
         if in_mask is not None:
             m = torch.zeros((b - a, h, w), device=device, dtype=dtype)
@@ -270,7 +270,8 @@ def _crop_rotated_chunk(image, in_mask, rect_mask, rects, idx, w, h, fill,
             if grid is None:
                 grid = torch.empty((k, h, w, 2), device=device, dtype=f32)
             grid[i0:i1] = g
-        rect_mask[a:b] = memo["rect"]
+        if rect_mask is not None:
+            rect_mask[a:b] = memo["rect"]
     sel = _frames(idx, device)
     pad_mode = _GRID_PAD.get(fill, "zeros")      # gray samples zeros too
     out = F.grid_sample(image[sel].permute(0, 3, 1, 2).to(f32), grid,
@@ -315,22 +316,9 @@ def _preview_strip(image):
     """Input frames as base64 JPEGs for the canvas editor, and their stride
     (same subsampling pattern as Bat_Roto so long sequences don't blow up
     the ui payload)."""
-    n = image.shape[0]
-    max_preview_frames = 240
-    # ceil, not floor: n // 240 is 1 for anything under 480 frames, so the
-    # "cap" let up to 479 thumbnails through.
-    stride = max(1, math.ceil(n / max_preview_frames))
-
-    def one(i):
-        arr = (image[i].clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
-        return _b64_jpeg(arr)
-
-    # PIL releases the GIL while it resizes and encodes, so the thumbnails go
-    # in parallel (same bytes, same order). Once the crop itself was batched,
-    # encoding them one by one was ~90% of this node's run time.
-    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
-        frames_b64 = list(pool.map(one, range(0, n, stride)))
-    return frames_b64, stride
+    # One implementation for the three editors (bat_strip.py), reused while
+    # the input batch is the same one.
+    return preview_strip(image)
 
 
 class BatAnimatedCrop:
@@ -362,6 +350,9 @@ class BatAnimatedCrop:
             "optional": {
                 "mask": ("MASK",),
             },
+            # Only PROMPT, never UNIQUE_ID (node id in the cache key): tells
+            # the node whether rect_mask is wired.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     # Same return shape as Bat_Crop so this is a drop-in replacement when
@@ -379,7 +370,7 @@ class BatAnimatedCrop:
 
     @classmethod
     def IS_CHANGED(cls, image, state, snap_to, aspect_lock, aspect_ratio,
-                   constrain_to_canvas=True, outside_fill="black", mask=None):
+                   constrain_to_canvas=True, outside_fill="black", mask=None, prompt=None):
         # State JSON drives the rect; everything else lives in the cache key.
         # sha1 rather than hash() — see the note in bat_roto.IS_CHANGED: hash()
         # is salted per process, so the key changed on every restart.
@@ -392,7 +383,7 @@ class BatAnimatedCrop:
             return "state:err"
 
     def crop(self, image, state, snap_to, aspect_lock, aspect_ratio,
-             constrain_to_canvas=True, outside_fill="black", mask=None):
+             constrain_to_canvas=True, outside_fill="black", mask=None, prompt=None):
         n, H, W, c = image.shape
         mask = _mask_batch(mask)
         device = image.device
@@ -487,7 +478,10 @@ class BatAnimatedCrop:
         mask_dt = functools.reduce(torch.promote_types, mask_dts, next(iter(mask_dts), dtype))
         out_image = torch.empty((n, out_h, out_w, c), dtype=img_dt, device=device)
         out_mask = torch.empty((n, out_h, out_w), dtype=mask_dt, device=device)
-        rect_mask = torch.zeros((n, H, W), dtype=dtype, device=device)
+        # Only built when something reads it (bat_prompt_hooks keys the
+        # cache on that): a full-plate MASK per frame is 10 GB at 4K x 300.
+        rect_mask = (torch.zeros((n, H, W), dtype=dtype, device=device)
+                     if _wants_rect_mask(prompt) else None)
 
         groups = {}
         for f, r in enumerate(per_frame_rects):
@@ -549,5 +543,7 @@ class BatAnimatedCrop:
                 "stride": [int(stride)],
                 "frame_count": [int(n)],
             }),
-            "result": (out_image, crop_info, out_mask, rect_mask),
+            "result": (out_image, crop_info, out_mask,
+                       rect_mask if rect_mask is not None
+                       else torch.zeros((1, 1, 1), dtype=dtype, device=device)),
         }
