@@ -29,8 +29,36 @@ const NODE_TYPES = new Set(["Bat_ExrLayer", "Bat_CryptomatteMatte"]);
  */
 const known = new Map();
 
-/** Names for `node`: an exact id match, else the latest subgraph path ending in it. */
+/** The property the reported names are saved in, on the node itself. */
+const NAMES_PROP = "bat_layer_names";
+
+/**
+ * Every live Bat_ExrLayer / Cryptomatte node a reported execution id can mean,
+ * in the workflow that is open now: "7" is root node 7, "12:5" is node 5 inside
+ * a subgraph definition (shared by its copies).
+ */
+function nodesForExecId(execId) {
+    const parts = String(execId).split(":");
+    const local = Number(parts[parts.length - 1]);
+    const root = app.rootGraph ?? app.graph;
+    const graphs = parts.length === 1 ? [root]
+        : [...(root?.subgraphs instanceof Map ? root.subgraphs.values() : [])];
+    const out = [];
+    for (const g of graphs) {
+        const n = g?.getNodeById?.(local);
+        if (n && NODE_TYPES.has(n.comfyClass ?? n.type)) out.push(n);
+    }
+    return out;
+}
+
+/**
+ * Names for `node`: the list saved on the node (reported by its last run,
+ * kept with the workflow, so it survives a reload and Ctrl+Z and can't come
+ * from another tab's node with the same id); else the older id lookup.
+ */
 function namesFor(node) {
+    const saved = node.properties?.[NAMES_PROP];
+    if (Array.isArray(saved) && saved.length) return saved;
     const id = String(node.id);
     if (known.has(id)) return known.get(id);
     const suffix = `:${id}`;
@@ -87,10 +115,14 @@ app.registerExtension({
         api.addEventListener("bat-layers", ({ detail }) => {
             if (!detail || detail.node == null) return;
             const key = String(detail.node);
+            const names = Array.isArray(detail.layers) ? detail.layers : [];
             known.delete(key);                      // re-insert as most recent
-            known.set(key, Array.isArray(detail.layers) ? detail.layers : []);
-            const node = app.graph?.getNodeById?.(detail.node);
-            node?.setDirtyCanvas(true, true);
+            known.set(key, names);
+            for (const node of nodesForExecId(key)) {
+                node.properties ||= {};
+                node.properties[NAMES_PROP] = names;
+                node.setDirtyCanvas?.(true, true);
+            }
         });
     },
 
