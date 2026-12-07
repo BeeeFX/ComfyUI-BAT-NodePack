@@ -233,11 +233,14 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
             const trackY = tlMidY - 4;
             const trackH = 8;
 
-            // Background track
-            ctx.fillStyle = TRACK_BG;
-            ctx.beginPath();
-            ctx.roundRect(L.left, trackY, L.inner, trackH, 3);
-            ctx.fill();
+            // Background track. Not drawn without a video: the hint below
+            // sits where it would be, and the track used to strike through it.
+            if (st.frameCount) {
+                ctx.fillStyle = TRACK_BG;
+                ctx.beginPath();
+                ctx.roundRect(L.left, trackY, L.inner, trackH, 3);
+                ctx.fill();
+            }
 
             if (st.frameCount > 1) {
                 // Tick marks
@@ -301,8 +304,8 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
                         { font: "11px monospace", borderColor: "#aaa" }
                     );
                 }
-            } else {
-                ctx.fillStyle = "#666";
+            } else if (!st.frameCount) {
+                ctx.fillStyle = "#888";
                 ctx.font = "11px sans-serif";
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
@@ -348,7 +351,8 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
             ctx.font = "11px sans-serif";
             ctx.textAlign = "right";
             ctx.textBaseline = "middle";
-            ctx.fillText(parts.join("  ·  "), L.right, ctlMidY);
+            // No video: "0f" says nothing.
+            if (st.frameCount) ctx.fillText(parts.join("  ·  "), L.right, ctlMidY);
         },
 
         // Resolve the select_every_nth widget's current value (if the node
@@ -389,7 +393,9 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
                 padX: 5, padY: 2,
             });
 
-            // Frame + timecode pills bottom-left
+            // Frame + timecode pills bottom-left. Not without a video: the
+            // OUT thumbnail read "f -1 / -1f" (end_frame -1 = "to the end").
+            if (!st.frameCount) return;
             const pillY1 = y + th - 22;
             const pillY2 = y + th - 6;
             drawPill(ctx, x + 6, pillY1, `f ${frameIdx}`, {
@@ -779,7 +785,11 @@ async function fetchVideoInfo(node) {
         // the last frame so the slider reflects the actual range used at
         // execute time.
         if (trimW._end < 0 || trimW._end >= st.frameCount) trimW._end = st.frameCount - 1;
-        if (trimW._start < 0 || trimW._start >= st.frameCount) trimW._start = 0;
+        // A start past the end becomes the LAST frame, which is what the
+        // backend loads for it; resetting it to 0 showed a 0-11 trim while the
+        // run returned frame 11 only.
+        if (trimW._start < 0) trimW._start = 0;
+        else if (trimW._start >= st.frameCount) trimW._start = st.frameCount - 1;
         if (trimW._end < trimW._start) trimW._end = trimW._start;
         // Force thumbnail refresh (file may have changed under us).
         st.startImg = null; st.endImg = null;
@@ -1305,10 +1315,13 @@ app.registerExtension({
             // floor applies — without it a fresh node opened at the default
             // ~250px, too narrow for the trim controls.
             if (!vueNodesEnabled()) {
+                // computeSize() already counts the preview widget (its min
+                // height is VIDEO_PANE_H); adding it again opened every new
+                // node with a pane's worth of empty black below the player.
                 const computed = this.computeSize();
                 this.size = [
                     Math.max(420, this.size[0] || 0, computed[0]),
-                    computed[1] + VIDEO_PANE_H,
+                    computed[1],
                 ];
                 this.setDirtyCanvas?.(true, true);
             } else {
