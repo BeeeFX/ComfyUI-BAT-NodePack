@@ -85,6 +85,14 @@ lineart, TEED, HED, lineart realistic / anime / manga and M-LSD — so that pack
 (4 GB of weights, several of them non-commercial) can leave the studio installs.
 Only commercially usable weights are used, pinned by URL and sha256 in a new
 ``models/lines`` folder; the networks are vendored in ``bat_lines_nets/``.
+
+2026-12-02: ``Bat_Pose`` ("🦇 Pose") replaces comfyui_controlnet_aux's pose
+preprocessors (``DWPreprocessor``, ``OpenposePreprocessor``,
+``AnimalPosePreprocessor``) the same way: one node with a ``model``
+dropdown (DWPose-L, RTMW-l*, RTMPose-x body, RTMPose AP-10K animal), the YOLOX
+detector built in, ONNX weights pinned by URL and sha256 in ``models/pose``.
+The drawing is the pack's own implementation of the standard pose format, so
+none of the usual non-commercial (CMU-derived) drawing code comes along.
 """
 
 import importlib
@@ -136,6 +144,7 @@ BatExrLayer, BatCryptomatteMatte = _guarded(
 (BatLayeredImages,) = _guarded("bat_layered_images", "BatLayeredImages")
 (BatRescale,) = _guarded("bat_rescale", "BatRescale")
 (BatLines,) = _guarded("bat_lines", "BatLines")
+(BatPose,) = _guarded("bat_pose", "BatPose")
 BatExposureBracket, BatExposureMerge = _guarded(
     "bat_exposure_bracket", "BatExposureBracket", "BatExposureMerge")
 (BatRoto,) = _guarded("bat_roto", "BatRoto")
@@ -224,6 +233,7 @@ NODE_CLASS_MAPPINGS = {
     "Bat_LayeredImages":        BatLayeredImages,
     "Bat_Rescale":              BatRescale,
     "Bat_Lines":                BatLines,
+    "Bat_Pose":                 BatPose,
     "Bat_ExposureBracket":      BatExposureBracket,
     "Bat_ExposureMerge":        BatExposureMerge,
     "Bat_Roto":                 BatRoto,
@@ -283,6 +293,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "Bat_LayeredImages":        "🦇 Layered Images",
     "Bat_Rescale":              "🦇 Rescale",
     "Bat_Lines":                "🦇 Lines",
+    "Bat_Pose":                 "🦇 Pose",
     "Bat_ExposureBracket":      "🦇 Exposure Bracket",
     "Bat_ExposureMerge":        "🦇 Exposure Merge",
     "Bat_Roto":                 "🦇 Roto",

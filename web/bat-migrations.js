@@ -403,6 +403,90 @@ const LINES_FROM = [
 ];
 
 
+// ─── 🦇 Pose ← comfyui_controlnet_aux (2026-12-02) ────────────────────────────
+//
+// Bat_Pose widget order (append-only; tests/verify_pose.py pins it):
+//   0 model, 1 detect_body, 2 detect_hands, 3 detect_face, 4 max_people,
+//   5 confidence, 6 line_scale, 7 resolution, 8 match_input_size,
+//   9 output_resolution, 10 auto_download, 11 preview_frame
+//
+// Old widget orders (their INPUT_TYPES):
+//   DWPreprocessor          detect_hand, detect_body, detect_face, resolution,
+//                           bbox_detector, pose_estimator, scale_stick_for_xinsr_cn
+//   OpenposePreprocessor    detect_hand, detect_body, detect_face, resolution,
+//                           scale_stick_for_xinsr_cn
+//   AnimalPosePreprocessor  bbox_detector, pose_estimator, resolution
+//
+// Like Lines, migrated nodes keep the processing size (match_input_size off,
+// output_resolution 0): controlnet_aux returned the drawing at `resolution`.
+// "enable"/"disable" become booleans. scale_stick_for_xinsr_cn "enable"
+// becomes the line_scale that toggle applied at that resolution
+// (xinsrLineScale, = bat_pose.xinsr_line_scale). Both outputs keep their
+// links: IMAGE is slot 0 and POSE_KEYPOINT slot 1 on both sides.
+
+/** The full Bat_Pose widgets_values: defaults, then `over`. */
+function poseValues(over) {
+    const v = {
+        model: "DWPose-L", detect_body: true, detect_hands: true, detect_face: true,
+        max_people: 10, confidence: 0.3, line_scale: 1.0, resolution: 512,
+        match_input_size: false, output_resolution: 0, auto_download: true, preview_frame: 0,
+    };
+    Object.assign(v, over || {});
+    return [v.model, v.detect_body, v.detect_hands, v.detect_face, v.max_people,
+            v.confidence, v.line_scale, v.resolution, v.match_input_size,
+            v.output_resolution, v.auto_download, v.preview_frame];
+}
+
+/** controlnet_aux's xinsr stick factor for a processing short side. */
+function xinsrLineScale(resolution) {
+    const r = Math.round(Number(resolution) || 0);
+    return r < 500 ? 1.0 : Math.min(2 + Math.floor(r / 1000), 7);
+}
+
+const caEnabled = (v) => v !== "disable" && v !== false;
+
+/** Old controlnet_aux pose values -> Bat_Pose values, by old class name. */
+function mapToPose(from, old) {
+    old = Array.isArray(old) ? old : [];
+    switch (from) {
+    case "DWPreprocessor":
+    case "OpenposePreprocessor": {
+        const res = caResolution(old[3]);
+        const stick = from === "DWPreprocessor" ? old[6] : old[4];
+        if (from === "OpenposePreprocessor") {
+            console.warn(`[BAT.Migrations] OpenposePreprocessor → 🦇 Pose: the old body/hand/face ` +
+                         `models are non-commercial, so this is now DWPose-L; the skeleton is ` +
+                         `placed by a different model. Check the result before trusting it.`);
+        } else if (old[4] === "None") {
+            console.warn(`[BAT.Migrations] DWPreprocessor → 🦇 Pose: it ran with no person ` +
+                         `detector (bbox_detector None); 🦇 Pose always detects people first.`);
+        }
+        return poseValues({
+            model: "DWPose-L",
+            detect_hands: caEnabled(old[0]), detect_body: caEnabled(old[1]),
+            detect_face: caEnabled(old[2]), resolution: res,
+            line_scale: stick === "enable" ? xinsrLineScale(res) : 1.0,
+        });
+    }
+    case "AnimalPosePreprocessor":
+        return poseValues({ model: "Animal (RTMPose AP-10K)", resolution: caResolution(old[2]) });
+    default:
+        return null;
+    }
+}
+
+/** Inputs by name: `resolution` may have been converted to a socket. */
+function poseInputs(slot, name, oldNode, newNode) {
+    const target = (newNode?.inputs || []).findIndex((i) => i && i.name === name);
+    if (target >= 0) return target;
+    console.warn(`[BAT.Migrations] ${oldNode?.type} had a link on '${name}' with no matching ` +
+                 `input on 🦇 Pose; that link is not carried over.`);
+    return -1;
+}
+
+const POSE_FROM = ["DWPreprocessor", "OpenposePreprocessor", "AnimalPosePreprocessor"];
+
+
 const PACK = "BAT NodePack";
 const MIGRATIONS = [
     { from: "Volt_VideoGridSplit",       to: "Bat_VideoGridSplit",       pack: PACK },
@@ -449,6 +533,12 @@ const MIGRATIONS = [
     })),
     { from: "AIO_Preprocessor", to: "Bat_Lines", pack: PACK,
       mapWidgetValues: mapFromAIO, mapInputs: linesInputs },
+
+    // comfyui_controlnet_aux pose estimators -> 🦇 Pose (2026-12-02).
+    ...POSE_FROM.map((from) => ({
+        from, to: "Bat_Pose", pack: PACK,
+        mapWidgetValues: (old) => mapToPose(from, old), mapInputs: poseInputs,
+    })),
 ];
 
 /**
