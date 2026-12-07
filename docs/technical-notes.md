@@ -487,8 +487,11 @@ bit-identical against the previous output):
   read it with `output_wanted(prompt, slot)` and declare only the hidden
   `PROMPT`, never `UNIQUE_ID` (that puts the node id in the cache key, so a
   paste re-runs the node and everything after it). Crop / Animated Crop
-  `rect_mask` and Batch Format's grey `control_video` are 1x1 stubs when
-  unwired.
+  `rect_mask`, Batch Format's grey `control_video`, the SeC / SAM 3.1 `preview`
+  overlay, Merge Mattes' debug outputs and Despill's `premultiplied` / `comp`
+  are 1x1 stubs when unwired. SAM 3.1's ▶ Track sink reads `preview` exactly
+  when the full graph does, so its trimmed prompt and the next full queue share
+  one cache key.
 - **Thumbnail strips** for the canvas editors (Roto, Animated Crop, Animated
   Grade) come from `bat_strip.preview_strip`: shrunk on torch, encoded on a few
   threads, and reused while the input batch is the same tensor (an edit no
