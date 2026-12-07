@@ -1192,13 +1192,14 @@ def prepare_prompts(
         if input_mask.dim() == 2:
             mask_2d = input_mask
         elif input_mask.dim() == 3:
+            # The prompt seeds ONE frame: take the mask that belongs to it, as
+            # 🦇 SAM 3.1 does (a roto sequence seeded on frame 50 used to get
+            # frame 0's shape). A shorter batch gives its last mask.
+            pick = min(int(annotation_frame_idx), int(input_mask.shape[0]) - 1)
             if input_mask.shape[0] > 1:
-                # The prompt seeds ONE frame, so a whole mask sequence can't be
-                # honoured. Say which one is being used rather than quietly
-                # taking the first.
-                print(f"[Bat SeC] input_mask has {input_mask.shape[0]} masks — using the first "
+                print(f"[Bat SeC] input_mask has {input_mask.shape[0]} masks — using mask {pick} "
                       f"as the prompt on frame {annotation_frame_idx}; the rest are ignored")
-            mask_2d = input_mask[0]
+            mask_2d = input_mask[pick]
         else:
             raise ValueError(f"input_mask must be [H,W] or [B,H,W], got {tuple(input_mask.shape)}")
 
