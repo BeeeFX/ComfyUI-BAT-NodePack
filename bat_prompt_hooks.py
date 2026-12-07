@@ -57,6 +57,10 @@ _PRUNED_GROUPS = {
     # Crop / Animated Crop: rect_mask (slot 3), a full-plate MASK per frame.
     "Bat_Crop":              ((3,),),
     "Bat_AnimatedCrop":      ((3,),),
+    # Batch Format / WAN Batch Format: control_video (slot 2) — a grey batch
+    # of the whole clip when no control video is connected.
+    "Bat_BatchFormat":       ((2,),),
+    "Bat_WanBatchFormat":    ((2,),),
     "Bat_Loader":            ((2,), (3, 4, 5, 6)),
     "Bat_VideoLoader":       ((2,),),
     "Bat_AdvancedBlend":     ((0,), (1,), (2,)),

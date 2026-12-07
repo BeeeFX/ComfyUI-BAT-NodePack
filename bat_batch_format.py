@@ -27,6 +27,7 @@ about windowing.
 import torch
 
 from .bat_wan_batch_format import (
+    _grey_control,
     _normalize_mask,
     _pad_image_like,
     _pad_mask_like,
@@ -123,7 +124,10 @@ class BatBatchFormat:
                 "image": ("IMAGE",),
                 "mask": ("MASK",),
                 "control_video": ("IMAGE", {"tooltip": "Optional control image batch (same length as image). Padded the same way and returned via the control_video output."}),
-            }
+            },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether control_video is read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "INT", "INT", "INT")
@@ -135,7 +139,7 @@ class BatBatchFormat:
     def format(self, model, mode, pad_method, pad_position,
                target_num_frames, pad_frames, round_up, grey_value,
                auto_target_frames=False,
-               image=None, mask=None, control_video=None):
+               image=None, mask=None, control_video=None, prompt=None):
         # Retro-compat: workflows migrated from the two predecessor nodes may
         # still send their old enum values if the JS migration didn't run
         # (headless API calls, farm submissions of an un-migrated workflow).
@@ -232,8 +236,7 @@ class BatBatchFormat:
 
         if pad_count <= 0:
             cv_out = (control_video if control_video is not None
-                      else torch.full((current_frames, H, W, 3), grey_value,
-                                      dtype=_dt, device=_dev))
+                      else _grey_control(prompt, current_frames, H, W, grey_value, _dt, _dev))
             return (image, mask, cv_out, 0, 0, current_frames)
 
         # Decide split between start and end.
@@ -274,6 +277,6 @@ class BatBatchFormat:
         if control_video is not None:
             out_control = _stitch([pad_ctrl_start, control_video, pad_ctrl_end])
         else:
-            out_control = torch.full((total_now, H, W, 3), grey_value, dtype=_dt, device=_dev)
+            out_control = _grey_control(prompt, total_now, H, W, grey_value, _dt, _dev)
 
         return (out_image, out_mask, out_control, added_start, added_end, total_now)
