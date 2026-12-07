@@ -407,3 +407,15 @@ export function disposeBatLayout(node) {
     }
     if (node) node._batLayoutObservers = [];
 }
+
+/**
+ * A key pressed in a dropdown inside a BAT editor: the dropdown keeps its own
+ * keys (the editor skips it), but Delete / Backspace must not go on to core,
+ * whose keybinding deletes the selected node, which is the editor's own node
+ * (quality pass check 13: Roto lost its whole node after a view pick). The
+ * default isn't prevented, so the dropdown itself still gets them; every other
+ * key (arrows, Ctrl+Z, Ctrl+S) goes on as before.
+ */
+export function keepFromCore(e) {
+    if (e.key === "Delete" || e.key === "Backspace") e.stopPropagation();
+}

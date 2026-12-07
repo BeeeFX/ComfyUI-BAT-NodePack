@@ -28,7 +28,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import {
     hdrSupported, decodeHdrTile, imageDataToSource, buildInspectBar,
@@ -908,8 +908,8 @@ function buildEditor(node) {
     }
 
     root.addEventListener("keydown", (e) => {
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
-            || e.target.tagName === "SELECT") return;
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         let handled = true;
         switch (e.key) {
             case " ":           togglePlay(); break;

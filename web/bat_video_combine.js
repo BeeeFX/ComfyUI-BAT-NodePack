@@ -35,7 +35,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution } from "./bat_lifecycle.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 
 const NODE_TYPE = "Bat_VideoCombine";
@@ -1396,8 +1396,8 @@ function buildPlayer(node) {
     root.addEventListener("keydown", (e) => {
         // Don't steal keystrokes that belong to a text input or a dropdown
         // (speed, view) inside us.
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
-            || e.target.tagName === "SELECT") return;
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         // A focused transport button answers Space / Enter itself; acting here
         // too pressed it twice, so after clicking Play, Space did nothing
         // (play + pause). Same guard as bat_framehold.js.

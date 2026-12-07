@@ -37,7 +37,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
 import { attachZoomControl } from "./bat_zoom_control.js";
@@ -1236,8 +1236,8 @@ function buildEditor(node) {
     // ── keyboard ─────────────────────────────────────────────────────
     root.addEventListener("keydown", (e) => {
         // SELECT: the arrow keys belong to the ease picker while it has focus.
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
-                || e.target.tagName === "SELECT") return;
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         let handled = true;
         switch (e.key) {
             case " ": togglePlay(); break;

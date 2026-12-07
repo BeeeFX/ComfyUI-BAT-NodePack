@@ -38,7 +38,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen, isBatFullscreen } from "./bat_fullscreen.js";
 import { easeName, applyEase, EASES, EASE_LABELS } from "./bat_easing.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
@@ -2119,8 +2119,8 @@ function buildEditor(node) {
         // SELECT too: after picking a view or ease, focus stays on the
         // dropdown, and Delete / Backspace fell through to deleting the
         // active shape (arrows and Space were taken from the dropdown too).
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
-            || e.target.tagName === "SELECT") return;
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         // Ctrl/Cmd+Z = undo, Ctrl/Cmd+Shift+Z (or Ctrl+Y) = redo — the
         // editor's own, but ONLY while maximised. On the node, core's
         // ChangeTracker already has the key (a window CAPTURE listener, it
