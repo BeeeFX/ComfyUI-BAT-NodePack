@@ -819,6 +819,15 @@ with a separate ETC suite migration tool. Without that companion tool
 installed the shim no-ops silently; you'd need to drop the new BAT nodes
 in by hand.
 
+A migration is only registered when its legacy node type is **not installed**
+in that ComfyUI. The migration tool offers every registered migration it finds
+in a graph, working node or not, so with `comfyui_controlnet_aux` installed
+beside BAT every workflow using Canny, LineArt or DWPose asked to "replace"
+nodes that ran fine, on every open. The check runs in the extension's `setup`
+hook, after the frontend has registered the node types and before the first
+workflow loads; the browser console lists the migrations it left out. Remove
+the old pack and the offer appears.
+
 For fresh installs (the vast majority of public users) none of this
 matters — just install and add nodes as usual.
 
