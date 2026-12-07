@@ -88,7 +88,7 @@ Names match the Add Node menu; the 🦇 prefix is omitted here.
 | --- | --- |
 | **Video Loader** | Preview and trim video, with audio and alpha. |
 | **Video Combine** | Export video, GIF, WebP, or image sequences. |
-| **BAT Frame Picker** | Choose a frame from a contact sheet. |
+| **Frame Picker** | Choose a frame from a contact sheet. |
 | **Framehold** | Hold one frame across a batch. |
 | **Video Grid Split** | Split video into overlapping grid regions. |
 | **Video Grid Merge** | Reassemble Grid Split tiles, feathering the overlaps. |
@@ -249,7 +249,7 @@ Check the active `custom_nodes` folder, restart ComfyUI, and look for a BAT impo
 <details>
 <summary><strong>Older BAT or Volt workflows</strong></summary>
 
-**Batch Format** replaces **Video Batch Format** and **WAN Batch Frame Format**. **Batch Crop** was **WAN Batch Crop**; **BAT Frame Picker** replaces **VRI Frame Picker**. Legacy `Volt_*` nodes need the separate ETC migration tool or manual replacement.
+**Batch Format** replaces **Video Batch Format** and **WAN Batch Frame Format**. **Batch Crop** was **WAN Batch Crop**; **Frame Picker** replaces **VRI Frame Picker**. Legacy `Volt_*` nodes need the separate ETC migration tool or manual replacement.
 
 </details>
 

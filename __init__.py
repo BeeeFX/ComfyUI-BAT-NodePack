@@ -279,7 +279,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "Bat_Loader":               "🦇 Loader",
     "Bat_ExrLayer":             "🦇 EXR Layer",
     "Bat_CryptomatteMatte":     "🦇 Cryptomatte Matte",
-    "Bat_FramePicker":          "🦇 BAT Frame Picker",
+    "Bat_FramePicker":          "🦇 Frame Picker",
     "Bat_PointsEditor":         "🦇 Points Editor",
     "Bat_RefAligner":           "🦇 Wan Reference Aligner",
     "Bat_Crop":                 "🦇 Crop",
