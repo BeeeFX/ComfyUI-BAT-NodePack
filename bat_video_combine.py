@@ -1635,6 +1635,9 @@ class BatVideoCombine:
             # (so the preview URL must pass one) and, for EXR, offers a view
             # transform the player exposes as a dropdown.
             "is_sequence": seq_dir is not None,
+            # The first frame's own number, so the player can say "frame 1003"
+            # rather than "frame 3" for a #### sequence.
+            "first_frame": start_number if seq_dir is not None else None,
             "is_exr": str(ext).lower().endswith(".exr"),
             "fullpath": output_path,
         }
