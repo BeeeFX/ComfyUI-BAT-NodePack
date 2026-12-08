@@ -95,7 +95,7 @@ class BatBatchFormat:
             "required": {
                 "model": (list(MODEL_SPECS.keys()), {
                     "default": DEFAULT_MODEL,
-                    "tooltip": "Target video model — picks the frame-count grid. Most models want stride*k+1; MiniMax H3 wants 17k+5. Only used when mode=nearest_compatible.",
+                    "tooltip": "Target video model — picks the frame-count grid. Most models want stride*k+1; MiniMax H3 wants 17k+5. Used by nearest_compatible, and by specific_num_frames with auto_target_frames on.",
                 }),
                 "mode": (["nearest_compatible", "specific_num_frames", "arbitrary_pad"], {
                     "default": "nearest_compatible",
@@ -116,9 +116,9 @@ class BatBatchFormat:
                 "pad_frames": ("INT", {"default": 0, "min": 0, "max": 100000, "step": 1,
                                        "tooltip": "Frames to add at the chosen position (preroll if start, postroll if end). In arbitrary_pad this is the exact pad. In nearest_compatible it is a minimum pad applied before the grid snap, so 24 frames + 7 pad on WAN gives 33. Ignored in specific_num_frames."}),
                 "round_up": ("BOOLEAN", {"default": True,
-                                         "tooltip": "Used when mode=nearest_compatible. Pick the smallest valid length >= input length + pad_frames so nothing gets cropped."}),
+                                         "tooltip": "Used by nearest_compatible (and specific_num_frames with auto_target_frames on). On = the smallest valid length >= input length + pad_frames, so nothing gets cropped. Off = the nearest valid length, which can mean less padding than you asked for."}),
                 "grey_value": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
-                                         "tooltip": "Grey level for grey_inpaint padded RGB."}),
+                                         "tooltip": "Grey level for grey_inpaint padding, for the frames made up when no image is connected, and for the grey control_video."}),
             },
             "optional": {
                 "image": ("IMAGE",),
