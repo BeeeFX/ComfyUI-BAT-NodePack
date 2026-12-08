@@ -3,6 +3,8 @@
 // ComfyUI-KJNodes/web/js/utility.js so the BAT node pack works
 // without KJNodes installed.
 
+import { inputLink } from "../bat_links.js";
+
 const { app } = window.comfyAPI.app;
 const { api } = window.comfyAPI.api;
 
@@ -70,9 +72,7 @@ export function addMiddleClickPan(element) {
 
 export function resolveSourcePreview(node, inputSlot) {
   if (!node.graph) return null;
-  const input = node.inputs?.[inputSlot];
-  if (!input || input.link == null) return null;
-  const link = node.graph.links?.get(input.link);
+  const link = inputLink(node, inputSlot);
   if (!link) return null;
   const srcNode = node.graph.getNodeById(link.origin_id);
   if (!srcNode) return null;
@@ -144,9 +144,7 @@ export function watchImageInputs(node, inputName, onChange) {
       ? node.inputs.map((inp, i) => inp.name === inputName ? i : -1).filter(i => i >= 0)
       : node.inputs.map((inp, i) => inp.type === "IMAGE" ? i : -1).filter(i => i >= 0);
     for (const slotIdx of slots) {
-      const input = node.inputs[slotIdx];
-      if (!input || input.link == null) continue;
-      const link = node.graph.links?.get(input.link);
+      const link = inputLink(node, slotIdx);
       if (!link) continue;
       const srcNode = node.graph.getNodeById(link.origin_id);
       if (!srcNode) continue;

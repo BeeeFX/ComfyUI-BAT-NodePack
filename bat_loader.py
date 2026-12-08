@@ -834,8 +834,9 @@ class BatLoader:
                     del res
                     if pbar is not None:
                         pbar.update(1)
-                    # "Cancel current run" only sets a flag and ProgressBar
-                    # does not check it. Poll once per completed frame.
+                    # Poll once per completed frame: ProgressBar reaches Cancel
+                    # through main.py's hook only when a bar exists (pbar can
+                    # be None) and only inside the server.
                     _raise_if_interrupted()
             except BaseException:
                 # Covers InterruptProcessingException (a BaseException, so a

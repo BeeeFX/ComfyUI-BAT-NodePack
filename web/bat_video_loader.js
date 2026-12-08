@@ -18,6 +18,7 @@ import { api } from "../../scripts/api.js";
 import { addBatDOMWidget, clampNodeSize, vueNodesEnabled, unpinWidgetWidth } from "./bat_node_layout.js";
 import { installBatPathWidget, makeBatPathWidget } from "./bat_path_widget.js";
 import { batTrack } from "./bat_lifecycle.js";
+import { selectedNodes } from "./bat_links.js";
 
 const NODE_TYPE = "Bat_VideoLoader";
 const PATH_ROUTE   = "/bat/getpath";
@@ -1118,11 +1119,9 @@ function makePreviewWidget() {
 // nudging the handle by one frame also re-framed the whole canvas.
 
 function selectedTrimWidget() {
-    const sel = app.canvas?.selected_nodes;
-    if (!sel) return null;
-    const ids = Object.keys(sel);
-    if (ids.length !== 1) return null;
-    const n = sel[ids[0]];
+    const sel = selectedNodes(app.canvas);
+    if (sel.length !== 1) return null;
+    const n = sel[0];
     if (!n || n.type !== NODE_TYPE || !n.widgets) return null;
     return n.widgets.find(w => w.type === "BAT.TRIM") || null;
 }

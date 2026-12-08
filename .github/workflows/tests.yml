@@ -1,4 +1,7 @@
-# Runs every verification script against current ComfyUI master, on CPU.
+# Runs every verification script on CPU against the ComfyUI version the studio
+# ships (v0.45.0, frontend 1.58.5), which must pass, and against current master,
+# which is informational (continue-on-error), so an upstream break shows up
+# without blocking a PR. 0.37 is no longer a target (Baptiste, 8 Dec 2026).
 #
 # The tests evaluate the web/*.js extensions under quickjs with stubbed ComfyUI
 # globals, and import the Python nodes against the real ComfyUI modules — so
@@ -15,13 +18,20 @@ on:
 
 jobs:
   tests:
+    name: tests (ComfyUI ${{ matrix.comfyui }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.comfyui == 'master' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        comfyui: [v0.45.0, master]
     steps:
-      - name: Check out ComfyUI (master)
+      - name: Check out ComfyUI (${{ matrix.comfyui }})
         uses: actions/checkout@v5
         with:
           repository: comfyanonymous/ComfyUI
+          ref: ${{ matrix.comfyui }}
           path: ComfyUI
 
       - name: Check out the pack

@@ -14,6 +14,7 @@
  */
 
 import { api } from "../../scripts/api.js";
+import { inputLink } from "./bat_links.js";
 
 // Node types we know how to pull an exact frame out of, mapped to the widget
 // holding the file path. Each of these also trims/steps its output, so the
@@ -47,12 +48,11 @@ export function findPathSource(node, hops = 0) {
         if (w?.value) return { node, path: String(w.value) };
     }
 
-    for (const input of node.inputs ?? []) {
-        if (input.link == null) continue;
+    for (const [slot, input] of (node.inputs ?? []).entries()) {
         // Only follow image-ish links. Following a MASK or a MODEL upstream
         // would wander into an unrelated branch of the graph.
         if (input.type && input.type !== "IMAGE" && input.type !== "*") continue;
-        const link = node.graph.links?.get(input.link);
+        const link = inputLink(node, slot);
         if (!link) continue;
         const origin = node.graph.getNodeById(link.origin_id);
         if (!origin) continue;

@@ -51,6 +51,7 @@ import { BaseEditorCanvas } from "./bat_points_editor/editor_base.js";
 import { BatPointsEditor } from "./bat_points_editor/point_editor_canvas.js";
 import { batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
 import {
+import { namedInputLink } from "./bat_links.js";
     findPathSource, widgetNum, sourceFrameIndex, sourceBatchLength, fileFrameCount, loadImage,
 } from "./bat_clip_source.js";
 
@@ -124,8 +125,7 @@ function loadCachedPlate(node) {
  * used to bound frame_index_select — as if it were this clip.
  */
 function upstreamSignature(node) {
-    const input = node.inputs?.find((inp) => inp.name === "frames");
-    const link = input?.link != null ? node.graph?.links?.get(input.link) : null;
+    const link = namedInputLink(node, "frames");
     const source = findPathSource(node);
     return [
         link ? `${link.origin_id}:${link.origin_slot}` : "-",

@@ -223,7 +223,7 @@ class VoltWanBatchFormat:
                     "frames_added_start", "frames_added_end", "total_frames")
     FUNCTION = "format"
     CATEGORY = "BAT/WAN"
-    DESCRIPTION = "Format an input image batch into the WAN sliding-context structure. Pads / trims to target frame count, applies static-standard window timing, and emits a debug viz of window boundaries."
+    DESCRIPTION = "Format an input image batch into the WAN sliding-context structure. Pads to the target frame count (never shortens: crop afterwards with 🦇 Batch Crop), applies static-standard window timing, and emits a debug viz of window boundaries."
 
     def format(self, mode, pad_method, pad_position, target_num_frames, pad_frames,
                context_frames, context_overlap, use_ref_or_end_frame, round_up, grey_value,
@@ -240,14 +240,14 @@ class VoltWanBatchFormat:
             sources.append(("mask", int(mask.shape[0]), int(mask.shape[-2]), int(mask.shape[-1])))
 
         if not sources:
-            raise ValueError("VoltWanBatchFormat: provide at least one of image, mask, or control_video.")
+            raise ValueError("🦇 WAN Batch Format: provide at least one of image, mask, or control_video.")
 
         # All provided sources must agree on frame count
         ref_count = sources[0][1]
         for name, n, _, _ in sources[1:]:
             if n != ref_count:
                 raise ValueError(
-                    f"VoltWanBatchFormat: input length mismatch — {sources[0][0]} has {ref_count} frames "
+                    f"🦇 WAN Batch Format: input length mismatch — {sources[0][0]} has {ref_count} frames "
                     f"but {name} has {n} frames. They must match."
                 )
 
@@ -327,9 +327,9 @@ class VoltWanBatchCrop:
         return {
             "required": {
                 "frames_added_start": ("INT", {"default": 0, "min": 0, "max": 100000, "step": 1,
-                                               "tooltip": "Pass through the frames_added_start output of VoltWanBatchFormat."}),
+                                               "tooltip": "Pass through the frames_added_start output of 🦇 WAN Batch Format."}),
                 "frames_added_end": ("INT", {"default": 0, "min": 0, "max": 100000, "step": 1,
-                                             "tooltip": "Pass through the frames_added_end output of VoltWanBatchFormat."}),
+                                             "tooltip": "Pass through the frames_added_end output of 🦇 WAN Batch Format."}),
             },
             "optional": {
                 "image": ("IMAGE",),
@@ -342,11 +342,11 @@ class VoltWanBatchCrop:
     RETURN_NAMES = ("image", "mask", "control_video")
     FUNCTION = "crop"
     CATEGORY = "BAT/WAN"
-    DESCRIPTION = "Crop a WAN-formatted batch back to its original frame count after generation, removing the start/end padding produced by ETC WAN Batch Format."
+    DESCRIPTION = "Crop a WAN-formatted batch back to its original frame count after generation, removing the start/end padding produced by 🦇 WAN Batch Format."
 
     def crop(self, frames_added_start, frames_added_end, image=None, mask=None, control_video=None):
         if image is None and mask is None and control_video is None:
-            raise ValueError("VoltWanBatchCrop: provide at least one of image, mask, or control_video.")
+            raise ValueError("🦇 Batch Crop: provide at least one of image, mask, or control_video.")
 
         mask = _normalize_mask(mask)
         s = max(0, int(frames_added_start))
@@ -359,7 +359,7 @@ class VoltWanBatchCrop:
             end_idx = total - e if e > 0 else total
             if s >= total or end_idx <= s:
                 raise ValueError(
-                    f"VoltWanBatchCrop: cropping {s} from start and {e} from end leaves nothing "
+                    f"🦇 Batch Crop: cropping {s} from start and {e} from end leaves nothing "
                     f"in a {total}-frame {label}."
                 )
             return t[s:end_idx]

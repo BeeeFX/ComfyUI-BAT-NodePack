@@ -89,7 +89,7 @@ Names match the Add Node menu; the 🦇 prefix is omitted here.
 | **Video Loader** | Preview and trim video, with audio and alpha. |
 | **Video Combine** | Export video, GIF, WebP, or image sequences. |
 | **Frame Picker** | Choose a frame from a contact sheet. |
-| **Framehold** | Hold one frame across a batch. |
+| **Framehold** | Pick, reorder or repeat frames of a batch by index. |
 | **Video Grid Split** | Split video into overlapping grid regions. |
 | **Video Grid Merge** | Reassemble Grid Split tiles, feathering the overlaps. |
 | **Batch Format** | Match frame counts for supported video models. |

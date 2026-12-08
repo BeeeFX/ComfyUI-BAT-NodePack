@@ -43,6 +43,7 @@ import {
     batReplayLastExecution, batPreviewWillReplay,
 } from "./bat_lifecycle.js";
 import {
+import { namedInputLink } from "./bat_links.js";
     findPathSource, widgetNum, sourceFrameIndex, sourceBatchLength, fileFrameCount, loadImage,
 } from "./bat_clip_source.js";
 
@@ -208,10 +209,9 @@ async function apiJSON(path, body) {
 /** The wired advanced node's live-relevant settings, else the defaults. */
 function advancedSettings(node) {
     const out = { ...ADV_DEFAULTS };
-    const input = node.inputs?.find((i) => i.name === "advanced");
-    if (input?.link == null) return out;
-    const link = node.graph?.getLink?.(input.link) ?? node.graph?.links?.get?.(input.link);
-    const origin = link && node.graph.getNodeById(link.origin_id);
+    const link = namedInputLink(node, "advanced");
+    if (!link) return out;
+    const origin = node.graph?.getNodeById(link.origin_id);
     if (!origin || origin.type !== ADV_TYPE) return out;
     for (const k of Object.keys(out)) {
         const v = W(origin, k)?.value;

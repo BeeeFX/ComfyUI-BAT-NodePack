@@ -7,10 +7,11 @@ to pick a start/end frame. The
 front-end queries ``/bat/video-info`` for duration/fps and
 ``/bat/video-frame`` for thumbnail previews of the trim endpoints.
 
-Decoder selection order (lazy import, first that works wins):
+Decoders (lazy import, first that works wins):
+  0. ffmpeg  — only for a >8-bit or alpha source (load_batch), 16-bit RGBA
   1. decord  — fastest seek for arbitrary frames
-  2. torchvision.io.read_video  — full read, then slice
-  3. opencv (cv2)  — broad codec compatibility, frame-by-frame seek
+  2. opencv (cv2)  — broad codec compatibility, frame-by-frame seek
+  3. torchvision.io.read_video  — full read, then slice
 """
 
 import asyncio
@@ -554,9 +555,10 @@ def _progress_bar(total: int):
 def _raise_if_interrupted():
     """Raise comfy's InterruptProcessingException if the user hit Cancel.
 
-    "Cancel current run" only sets a flag, and nothing checks it unless we do —
-    ProgressBar.update does not. Without this poll a 3000-frame load runs to
-    completion after the artist has already given up on it.
+    "Cancel current run" only sets a flag. ComfyUI's ProgressBar does check it,
+    through the global hook main.py installs (0.37 and 0.45), but only when a
+    bar is updated: this poll also covers loads without a bar, stretches
+    between updates, and runs outside the server, where there is no hook.
     """
     try:
         from comfy.model_management import throw_exception_if_processing_interrupted
@@ -761,8 +763,9 @@ def load_batch(path: str, start: int, end: int, stride: int = 1,
     seen = 0
 
     def report(done):
-        # ProgressBar.update takes an increment, and it does NOT check the
-        # interrupt flag, so the poll has to be here too.
+        # ProgressBar.update takes an increment. It reaches Cancel through
+        # main.py's hook; the explicit poll covers want_progress=False and
+        # runs outside the server.
         nonlocal seen
         if pbar is not None and done > seen:
             pbar.update(done - seen)
