@@ -10,7 +10,18 @@
  *
  * If ETC_Core isn't installed, this script does nothing (the pack
  * still works for new workflows that already use Bat_* keys).
+ *
+ * Only migrations whose legacy node is NOT installed are registered. ETC_Core's
+ * engine offers every registered migration it finds in a graph, working node
+ * or not, so with comfyui_controlnet_aux installed beside BAT every workflow
+ * using Canny, LineArt, DWPose… asked to "replace" nodes that ran fine, on
+ * every open and again on every Ctrl+Z ("Keep as-is" isn't remembered). A
+ * migration is for a node that's gone: it fires once its pack is removed.
+ * That is why registration waits for the extension `setup` hook, which the
+ * frontend runs after registerNodes() and before the first workflow loads.
  */
+
+import { app } from "../../scripts/app.js";
 
 console.log("[BAT.Migrations] module loaded");
 
@@ -554,18 +565,34 @@ const MIGRATIONS = [
  * The queue is drained by etc-node-migration.js as soon as it evaluates, so
  * load order no longer matters and there is nothing to time out.
  */
-function registerAll() {
+function registerAll(list) {
     const reg = window.ETC?.registerNodeMigration;
     if (typeof reg === "function") {
-        for (const m of MIGRATIONS) reg(m);
-        console.log(`[BAT.Migrations] registered ${MIGRATIONS.length} migrations`);
+        for (const m of list) reg(m);
+        console.log(`[BAT.Migrations] registered ${list.length} migrations`);
         return true;
     }
     window.ETC = window.ETC || {};
     window.ETC.pendingNodeMigrations = window.ETC.pendingNodeMigrations || [];
-    window.ETC.pendingNodeMigrations.push(...MIGRATIONS);
-    console.log(`[BAT.Migrations] ETC registry not up yet; queued ${MIGRATIONS.length} migrations`);
+    window.ETC.pendingNodeMigrations.push(...list);
+    console.log(`[BAT.Migrations] ETC registry not up yet; queued ${list.length} migrations`);
     return false;
 }
 
-registerAll();
+/** The migrations whose legacy node type isn't registered in this ComfyUI. */
+function notInstalled(list, registered) {
+    if (!registered) return list;      // no LiteGraph to ask: keep the old behaviour
+    return list.filter((m) => !Object.prototype.hasOwnProperty.call(registered, m.from));
+}
+
+app.registerExtension({
+    name: "BAT.Migrations",
+    setup() {
+        const list = notInstalled(MIGRATIONS, globalThis.LiteGraph?.registered_node_types);
+        const skipped = MIGRATIONS.filter((m) => !list.includes(m)).map((m) => m.from);
+        if (skipped.length) {
+            console.log(`[BAT.Migrations] ${skipped.length} not registered, their nodes are installed here: ${skipped.join(", ")}`);
+        }
+        registerAll(list);
+    },
+});
