@@ -38,6 +38,8 @@ function parseRatio(str) {
     return isFinite(f) && f > 0 ? f : null;
 }
 
+const PRESETS = ["free", "16:9", "2.39", "1.85", "1:1", "9:16"];
+
 function makeEditor(node) {
     const root = document.createElement("div");
     // Focusable so the Nodes 2.0 wheel exemption can apply: TransformPane only
@@ -64,7 +66,27 @@ function makeEditor(node) {
     const info = document.createElement("span");
     info.textContent = "no image yet";
     bar.appendChild(info);
-    root.append(canvas, hint, bar);
+    // Aspect presets: they write the existing aspect_ratio field (no new
+    // widget), turn aspect_lock on and conform the current box. "free" turns
+    // the lock off.
+    const presets = document.createElement("div");
+    // Bottom right: the info bar (top right) grows long once an image is in, and
+    // the zoom control holds the bottom left.
+    presets.style.cssText = "position:absolute;bottom:6px;right:8px;display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end;max-width:62%;";
+    const chips = [];
+    for (const label of PRESETS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.title = label === "free" ? "No fixed aspect: turns aspect_lock off"
+            : `Crop to ${label} (writes aspect_ratio and turns aspect_lock on)`;
+        b.style.cssText = "font:11px monospace;padding:1px 6px;border-radius:4px;border:1px solid #555;background:rgba(0,0,0,0.55);color:#cdd;cursor:pointer;";
+        b.addEventListener("pointerdown", (e) => e.stopPropagation());
+        b.addEventListener("click", (e) => { e.stopPropagation(); applyPreset(label); });
+        chips.push(b);
+        presets.appendChild(b);
+    }
+    root.append(canvas, hint, bar, presets);
 
     const ctx = canvas.getContext("2d");
     const state = {
@@ -125,7 +147,49 @@ function makeEditor(node) {
         if (h !== get("crop_h")) set("crop_h", h);
     }
 
+    function syncPresetChips() {
+        const cur = String(get("aspect_ratio") || "free").trim().toLowerCase();
+        const locked = !!get("aspect_lock");
+        for (const b of chips) {
+            const on = b.textContent === "free" ? (!locked || cur === "free") : (locked && cur === b.textContent);
+            b.style.background = on ? "#1f5f8b" : "rgba(0,0,0,0.55)";
+            b.style.borderColor = on ? "#2e86c1" : "#555";
+        }
+    }
+
+    function applyPreset(label) {
+        if (label === "free") {
+            set("aspect_lock", false);
+            set("aspect_ratio", "free");
+        } else {
+            set("aspect_ratio", label);
+            set("aspect_lock", true);
+            const r = parseRatio(label);
+            const snap = Math.max(1, get("snap_to") | 0);
+            let w = get("crop_w") | 0, h = get("crop_h") | 0;
+            const cx = (get("crop_x") | 0) + w / 2, cy = (get("crop_y") | 0) + h / 2;
+            if (r && w > 0) {
+                h = w / r;
+                // Fit the image when constrained (or a fresh, oversized box).
+                if (state.imgW && constrained()) {
+                    if (h > state.imgH) { h = state.imgH; w = h * r; }
+                    if (w > state.imgW) { w = state.imgW; h = w / r; }
+                }
+                w = Math.max(snap, Math.round(w / snap) * snap);
+                h = Math.max(snap, Math.round(h / snap) * snap);
+                set("crop_w", w);
+                set("crop_h", h);
+                set("crop_x", Math.round(cx - w / 2));
+                set("crop_y", Math.round(cy - h / 2));
+                clampRectToImage();
+            }
+        }
+        syncPresetChips();
+        render();
+    }
+
     function render() {
+        syncPresetChips();
         // Zoom-stable sizing — see bat_ref_aligner.js render() for the
         // detailed rationale. offsetWidth is LiteGraph-zoom independent;
         // multiplying in devicePixelRatio keeps the bitmap crisp on
