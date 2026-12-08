@@ -19,7 +19,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, setBatWidgetHidden } from "./bat_node_layout.js";
 import {
     hdrSupported, decodeHdrTile, imageDataToSource, buildInspectBar,
 } from "./bat_hdr_preview.js";
@@ -41,6 +41,145 @@ export function gradeCoefficients(bp, wp, lift, gain, mult, off, liftMode) {
         ? (lift - bp * (gain - lift) / wpMbp) * mult + off
         : off + lift - a * bp;
     return { a, b };
+}
+
+const CH_KEYS = ["lift", "gain", "gamma", "offset"];
+const CH_IDENTITY = { lift: 0, gain: 1, gamma: 1, offset: 0 };
+
+/**
+ * The channel_grade JSON -> { ch: {r,g,b: {lift,gain,gamma,offset}}, sat }.
+ * Mirrors parse_channel_grade in bat_grade.py: per-channel values TRIM the
+ * master (lift/offset add, gain/gamma multiply); missing or bad = identity.
+ */
+export function parseChannelGrade(raw) {
+    const ch = {};
+    for (const c of "rgb") ch[c] = { ...CH_IDENTITY };
+    let sat = 1;
+    let d = null;
+    try { d = raw ? JSON.parse(raw) : null; } catch (_) { d = null; }
+    if (d && typeof d === "object") {
+        for (const c of "rgb") {
+            for (const k of CH_KEYS) {
+                const v = Number(d[c]?.[k]);
+                if (d[c] && k in d[c] && Number.isFinite(v)) ch[c][k] = v;
+            }
+        }
+        const s = Number(d.saturation);
+        if ("saturation" in d && Number.isFinite(s)) sat = s;
+    }
+    return { ch, sat };
+}
+
+/**
+ * Per-channel levels coefficients and 1/gamma, plus saturation, for the
+ * master sliders trimmed by a parsed channel_grade. Mirrors _apply_grade_rgb.
+ */
+export function channelCoefficients(bp, wp, lift, gain, mult, off, gamma, liftMode, cg) {
+    const A = [], B = [], invG = [];
+    for (const c of "rgb") {
+        const t = cg.ch[c];
+        const { a, b } = gradeCoefficients(bp, wp, lift + t.lift, gain * t.gain, mult,
+                                           off + t.offset, liftMode);
+        A.push(a); B.push(b);
+        invG.push(1 / Math.max(Math.max(gamma, 0.01) * t.gamma, 1e-6));
+    }
+    return { A, B, invG, sat: cg.sat };
+}
+
+/**
+ * The channel switch: Master / R / G / B over one set of sliders, so the node
+ * stays compact. Master is the node's own widgets; R/G/B edit that channel's
+ * trims, stored as JSON in the hidden channel_grade widget. Saturation is one
+ * value for the whole grade.
+ */
+function buildChannelPanel({ read, write }) {
+    const el = document.createElement("div");
+    el.className = "bat-grade-channels";
+    // Light text in both themes: the panel sits on the preview's dark background.
+    el.style.cssText = "display:flex;flex-direction:column;gap:3px;padding:4px 6px;font:11px sans-serif;color:#ddd;";
+    const row1 = document.createElement("div");
+    row1.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap;";
+    const row2 = document.createElement("div");
+    row2.style.cssText = "display:grid;grid-template-columns:auto 1fr 3.6em;gap:2px 6px;align-items:center;";
+    el.append(row1, row2);
+    let active = "master";
+    const chipStyle = (on, color) => `font:11px monospace;padding:1px 8px;border-radius:4px;cursor:pointer;border:1px solid ${on ? "#2e86c1" : "#555"};background:${on ? "#1f5f8b" : "#2a2a2a"};color:${color || "#ddd"};`;
+    const chips = {};
+    for (const [key, label, color] of [["master", "Master"], ["r", "R", "#ff8a8a"], ["g", "G", "#8aff9a"], ["b", "B", "#8ab8ff"]]) {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = label;
+        b.title = key === "master" ? "The node's sliders (all channels)" : `Trim the ${label} channel only`;
+        b.addEventListener("click", (e) => { e.stopPropagation(); active = key; sync(); });
+        chips[key] = [b, color];
+        row1.appendChild(b);
+    }
+    const satLabel = document.createElement("span"); satLabel.textContent = "sat"; satLabel.style.marginLeft = "auto";
+    const sat = document.createElement("input"); sat.type = "range"; sat.min = "0"; sat.max = "2"; sat.step = "0.01"; sat.style.width = "80px";
+    sat.title = "Saturation of the graded result: 0 = grey, 1 = unchanged, 2 = doubled";
+    const satVal = document.createElement("span"); satVal.style.cssText = "width:3.2em;text-align:right;font-family:monospace;";
+    const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "reset";
+    reset.title = "Clear every channel trim and the saturation";
+    reset.style.cssText = chipStyle(false);
+    row1.append(satLabel, sat, satVal, reset);
+
+    const RANGES = { lift: [-0.5, 0.5, 0.001], gain: [0, 2, 0.001], gamma: [0.2, 3, 0.001], offset: [-0.5, 0.5, 0.001] };
+    const sliders = {};
+    for (const k of CH_KEYS) {
+        const lab = document.createElement("span"); lab.textContent = k;
+        const r = document.createElement("input"); r.type = "range";
+        [r.min, r.max, r.step] = RANGES[k].map(String);
+        const v = document.createElement("span"); v.style.cssText = "text-align:right;font-family:monospace;";
+        r.addEventListener("input", () => {
+            const cg = read();
+            cg.ch[active][k] = Number(r.value);
+            write(cg); sync();
+        });
+        r.addEventListener("dblclick", () => {
+            const cg = read(); cg.ch[active][k] = CH_IDENTITY[k]; write(cg); sync();
+        });
+        sliders[k] = { lab, r, v };
+        row2.append(lab, r, v);
+    }
+    const masterNote = document.createElement("span");
+    masterNote.textContent = "Master = the sliders above. Pick R, G or B to trim one channel (double-click a slider to reset it).";
+    masterNote.style.cssText = "grid-column:1 / -1;color:#9aa;";
+    row2.appendChild(masterNote);
+
+    sat.addEventListener("input", () => { const cg = read(); cg.sat = Number(sat.value); write(cg); sync(); });
+    reset.addEventListener("click", (e) => { e.stopPropagation(); write(parseChannelGrade("")); sync(); });
+    for (const n of [sat]) n.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    function sync() {
+        const cg = read();
+        for (const [key, [b, color]] of Object.entries(chips)) {
+            const trimmed = key !== "master" && CH_KEYS.some((k) => cg.ch[key][k] !== CH_IDENTITY[k]);
+            b.style.cssText = chipStyle(active === key, color);
+            b.textContent = (key === "master" ? "Master" : key.toUpperCase()) + (trimmed ? "•" : "");
+        }
+        sat.value = String(cg.sat); satVal.textContent = cg.sat.toFixed(2);
+        const ch = active === "master" ? null : cg.ch[active];
+        for (const k of CH_KEYS) {
+            const s = sliders[k];
+            const show = !!ch;
+            s.lab.style.display = s.r.style.display = s.v.style.display = show ? "" : "none";
+            if (show) { s.r.value = String(ch[k]); s.v.textContent = ch[k].toFixed(3); }
+        }
+        masterNote.style.display = ch ? "none" : "";
+    }
+    return { el, sync };
+}
+
+function serialiseChannelGrade(cg) {
+    // Only what differs from identity, so the saved JSON stays short and an
+    // untouched node saves "" (and grades exactly as before).
+    const out = {};
+    for (const c of "rgb") {
+        const d = {};
+        for (const k of CH_KEYS) if (cg.ch[c][k] !== CH_IDENTITY[k]) d[k] = cg.ch[c][k];
+        if (Object.keys(d).length) out[c] = d;
+    }
+    if (cg.sat !== 1) out.saturation = cg.sat;
+    return Object.keys(out).length ? JSON.stringify(out) : "";
 }
 
 /**
@@ -185,9 +324,10 @@ function buildPreview(node) {
         const gamma = Math.max(+get("gamma"), 0.01);
         const clampW = !!get("clamp_white");
         const clampB = !!get("clamp_black");
-        const { a: A, b: B } = gradeCoefficients(bp, wp, lift, gain, mult, off,
-                                                 get("lift_mode"));
-        const invG  = 1 / gamma;
+        const cc = channelCoefficients(bp, wp, lift, gain, mult, off, gamma,
+                                       get("lift_mode"), parseChannelGrade(get("channel_grade")));
+        const [Ar, Ag, Ab] = cc.A, [Br, Bg, Bb] = cc.B, [gr, gg, gb] = cc.invG;
+        const sat = cc.sat;
 
         // Float32, RGB interleaved (stride 3) whether it came from the JPEG or
         // the 16-bit tile. Grading in float and quantising only at the write
@@ -210,17 +350,21 @@ function buildPreview(node) {
 
             // Levels: blackpoint/whitepoint, lift/gain, multiply, offset as
             // one multiply-add (see gradeCoefficients).
-            let r = r0 * A + B;
-            let g = g0 * A + B;
-            let b = b0 * A + B;
+            let r = r0 * Ar + Br;
+            let g = g0 * Ag + Bg;
+            let b = b0 * Ab + Bb;
 
             // pow() on negatives is NaN, so negatives skip the gamma and pass
             // through linear — clamp_black below decides whether they survive.
             // (Mirrors _apply_grade; zeroing them here made clamp_black a no-op.)
-            if (invG !== 1) {
-                if (r > 0) r = Math.pow(r, invG);
-                if (g > 0) g = Math.pow(g, invG);
-                if (b > 0) b = Math.pow(b, invG);
+            if (gr !== 1 && r > 0) r = Math.pow(r, gr);
+            if (gg !== 1 && g > 0) g = Math.pow(g, gg);
+            if (gb !== 1 && b > 0) b = Math.pow(b, gb);
+
+            // Saturation (channel switch), around Rec.709 luma, before the clamps.
+            if (sat !== 1) {
+                const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
             }
 
             if (clampW) { if (r > 1) r = 1; if (g > 1) g = 1; if (b > 1) b = 1; }
@@ -267,7 +411,7 @@ function buildPreview(node) {
     node._batGradeWatchWidgets = () => {
         for (const name of ["blackpoint", "whitepoint", "lift", "gain",
                             "multiply", "offset", "gamma",
-                            "clamp_white", "clamp_black", "lift_mode"]) {
+                            "clamp_white", "clamp_black", "lift_mode", "channel_grade"]) {
             const w = W(name);
             if (!w) continue;
             const orig = w.callback;
@@ -346,6 +490,21 @@ function buildPreview(node) {
     };
 
     root.appendChild(inspectBar.el);
+
+    const channels = buildChannelPanel({
+        read: () => parseChannelGrade(get("channel_grade")),
+        write: (cg) => {
+            const w = W("channel_grade");
+            if (!w) return;
+            const v = serialiseChannelGrade(cg);
+            w.value = v;
+            try { w.callback?.(v); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
+            schedule();
+            node.setDirtyCanvas?.(true, true);
+        },
+    });
+    node._batGradeChannelsSync = channels.sync;
+    root.appendChild(channels.el);
     return root;
 }
 
@@ -369,6 +528,10 @@ app.registerExtension({
                 minWidth: 360, height: 520, growable: true,
             });
             this._batGradeWatchWidgets?.();
+            // channel_grade is JSON edited through the channel switch, not by hand.
+            const cgw = this.widgets?.find((w) => w.name === "channel_grade");
+            if (cgw) setBatWidgetHidden(this, cgw, true);
+            this._batGradeChannelsSync?.();
             clampNodeSize(this, 360, 520);
             // Defer the cache restore until after node.id is finalized
             // (LiteGraph sets it as part of construction; using a 0-ms
@@ -382,6 +545,8 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function (info) {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
             if (restoreLegacyLiftMode(this, info)) this._batGradeRepaint?.();
+            this._batGradeChannelsSync?.();
+            this._batGradeRepaint?.();
             return r;
         };
 
