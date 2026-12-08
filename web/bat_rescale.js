@@ -333,6 +333,11 @@ function buildViewer(node) {
         wipe: clampWipe(saved.wipe ?? 0.5),
         compare: saved.compare ?? "wipe",     // "wipe" | "scaled" | "original"
         magnify: saved.magnify ?? "pixels",   // "pixels" | "smooth"
+        // Viewer looks, rendered server-side in float (render_pair): "diff"
+        // shows |rescaled - original| x8 on the rescaled side; exposure (EV)
+        // scales both sides before they are quantised for the screen.
+        view: saved.view === "diff" ? "diff" : "normal",
+        exposure: Number.isFinite(saved.exposure) ? saved.exposure : 0,
 
         // Layers.
         pair: null,               // {orig, scaled, roi, outW, outH, info}
@@ -413,6 +418,29 @@ function buildViewer(node) {
         persist(); paintChrome(); draw();
     });
 
+    const diffBtn = btn("diff", "Difference: the rescaled side shows |rescaled − original| ×8, what the "
+        + "round trip loses (black = nothing). Click again for the picture.");
+    diffBtn.addEventListener("click", () => {
+        state.view = state.view === "diff" ? "normal" : "diff";
+        persist(); requestTruth(true); paintChrome(); draw();
+    });
+    // Exposure, display only: −6..+6 EV in half stops, both sides, applied in
+    // float before the 8-bit screen copy (a superwhite plate can be brought
+    // down into view). Double-click resets.
+    const evWrap = document.createElement("label");
+    evWrap.style.cssText = "display:flex; align-items:center; gap:3px; color:#9ab;";
+    evWrap.title = "Viewer exposure (display only, never rendered). Double-click to reset.";
+    const evRange = document.createElement("input");
+    evRange.type = "range"; evRange.min = "-6"; evRange.max = "6"; evRange.step = "0.5";
+    evRange.style.cssText = "width:64px;";
+    const evLabel = document.createElement("span");
+    evLabel.style.cssText = "min-width:38px; font-family:monospace;";
+    evWrap.append("EV", evRange, evLabel);
+    for (const ev of ["pointerdown", "pointermove", "pointerup"]) evRange.addEventListener(ev, (e) => e.stopPropagation());
+    evRange.addEventListener("input", () => { state.exposure = Number(evRange.value); paintChrome(); requestTruth(false); });
+    evRange.addEventListener("change", () => persist());
+    evRange.addEventListener("dblclick", () => { state.exposure = 0; persist(); paintChrome(); requestTruth(true); });
+
     const resetBtn = btn("reset", "Reset zoom, pan and wipe (or double-click the image).");
     resetBtn.addEventListener("click", () => {
         state.zoom = null; state.cx = null; state.cy = null; state.wipe = 0.5;
@@ -427,7 +455,7 @@ function buildViewer(node) {
     framePrev.addEventListener("click", () => stepFrame(-1));
     frameNext.addEventListener("click", () => stepFrame(1));
 
-    bar.append(...zoomBtns, sep(), magBtn, cmpBtn, sep(),
+    bar.append(...zoomBtns, sep(), magBtn, cmpBtn, diffBtn, evWrap, sep(),
                framePrev, frameLabel, frameNext, sep(), resetBtn);
 
     const wrap = document.createElement("div");
@@ -492,6 +520,8 @@ function buildViewer(node) {
             box_width: Number(val("box_width", 1920)),
             box_height: Number(val("box_height", 1080)),
             box_fit: String(val("box_fit", "fit")),
+            view: state.view,
+            exposure: state.exposure,
         };
     }
 
@@ -619,10 +649,10 @@ function buildViewer(node) {
     /** Everything a render depends on, as one comparable string. */
     function requestKey(v) {
         const p = renderParams();
+        // Every render parameter, so none can change without a re-render (the
+        // sizing widgets were missing from a hand-written list).
         return JSON.stringify([
-            state.token, currentFrame(), v.roi, v.outW, v.outH,
-            state.magnify, p.mode, p.scale, p.target, p.megapixels,
-            p.filter, p.ringing, p.multiple_of, p.ref_h, p.ref_w,
+            state.token, currentFrame(), v.roi, v.outW, v.outH, state.magnify, p,
         ]);
     }
 
@@ -1077,6 +1107,10 @@ function buildViewer(node) {
               + "in this mode. Click through to `wipe` to compare. Hold B for "
               + "the original at any time.";
         paintBtn(cmpBtn, state.compare !== "scaled");
+        paintBtn(diffBtn, state.view === "diff");
+        evRange.value = String(state.exposure);
+        evLabel.textContent = (state.exposure > 0 ? "+" : "") + state.exposure.toFixed(1);
+        evLabel.style.color = state.exposure ? "#e8c07a" : "#9ab";
 
         const n = Math.max(1, state.frames);
         // The asterisk is load-bearing: when the upstream batch has been freed
@@ -1131,6 +1165,7 @@ function buildViewer(node) {
         saveJson(viewKey(node), {
             zoom: state.zoom, cx: state.cx, cy: state.cy,
             wipe: state.wipe, compare: state.compare, magnify: state.magnify,
+            view: state.view, exposure: state.exposure,
         });
     }
 
@@ -1383,6 +1418,8 @@ function buildViewer(node) {
             state.wipe = clampWipe(view.wipe ?? 0.5);
             state.compare = view.compare ?? "wipe";
             state.magnify = view.magnify ?? "pixels";
+            state.view = view.view === "diff" ? "diff" : "normal";
+            state.exposure = Number.isFinite(view.exposure) ? view.exposure : 0;
             paintChrome();
             draw();
         }

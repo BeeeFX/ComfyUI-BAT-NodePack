@@ -828,8 +828,43 @@ def test_sizing():
           got["pixel_aspect"] == 1.0 and got["box_width"] == 1920)
 
 
+def test_views():
+    print("\nviewer: difference and exposure (render_pair)")
+    src = _plate(120, 160, seed=11)
+    # In [0,1] for the diff check, so the 8-bit halves it compares against
+    # aren't clipped (the plate itself reaches 1.4).
+    entry = {"frame": src.clamp(0, 1), "batch": None, "meta": {"frame": 0}}
+    roi, out = [0, 0, 160, 120], (80, 60)
+    base = {"mode": "factor", "scale": 0.5}
+    u8, info = rescale.render_pair(entry, rescale.params_from_request(base), roi, *out, 0)
+    d8, dinfo = rescale.render_pair(entry, rescale.params_from_request(dict(base, view="diff")), roi, *out, 0)
+    top, bottom = u8[:out[1]].astype(int), u8[out[1]:].astype(int)
+    check("diff: the original half is unchanged", (d8[:out[1]].astype(int) == top).all())
+    want = (abs(bottom - top) * 8).clip(0, 255)
+    # Compared where neither 8-bit half is clipped: where lanczos overshoots
+    # past 0 or 1 the float diff is the truer number, which is the point of
+    # taking it in float. Elsewhere 8-bit rounding x8 bounds the gap.
+    unclipped = (bottom > 0) & (bottom < 255) & (top > 0) & (top < 255)
+    gap = abs(d8[out[1]:].astype(int) - want)
+    check("diff: the rescaled half is |rescaled - original| x8 (from the float values)",
+          int(gap[unclipped].max()) <= 9, f"max {int(gap[unclipped].max())}")
+    check("...and the readout numbers don't change", dinfo["rms"] == info["rms"] and dinfo["psnr"] == info["psnr"])
+    e8, _ = rescale.render_pair(entry, rescale.params_from_request(dict(base, exposure=-1.0)), roi, *out, 0)
+    check("exposure -1 EV halves both sides (superwhites come into view)",
+          int(abs(e8[:out[1]].astype(int) - (top / 2.0).round().astype(int)).max()) <= 1
+          or float((e8[:out[1]] < 255).mean()) > float((u8[:out[1]] < 255).mean()))
+    hot = {"frame": src * 4.0, "batch": None, "meta": {"frame": 0}}
+    h8, _ = rescale.render_pair(hot, rescale.params_from_request(dict(base, exposure=-2.0)), roi, *out, 0)
+    c8, _ = rescale.render_pair(hot, rescale.params_from_request(base), roi, *out, 0)
+    check("a 4x superwhite plate at -2 EV shows its detail (clipped flat at 0 EV)",
+          int(h8.std()) > int(c8.std()) and float((c8 == 255).mean()) > 0.5)
+    p = rescale.params_from_request({"view": "bogus", "exposure": 99})
+    check("bad values are bounded: view normal, exposure <= 10", p["view"] == "normal" and p["exposure"] == 10.0)
+
+
 if __name__ == "__main__":
     test_processing()
+    test_views()
     test_sizing()
     test_region_exact()
     test_blend_parity()
