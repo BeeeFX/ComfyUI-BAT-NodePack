@@ -50,8 +50,8 @@ import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_po
 import { BaseEditorCanvas } from "./bat_points_editor/editor_base.js";
 import { BatPointsEditor } from "./bat_points_editor/point_editor_canvas.js";
 import { batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
-import {
 import { namedInputLink } from "./bat_links.js";
+import {
     findPathSource, widgetNum, sourceFrameIndex, sourceBatchLength, fileFrameCount, loadImage,
 } from "./bat_clip_source.js";
 
