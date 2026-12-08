@@ -72,6 +72,34 @@ comp_ref = bd.linear_to_srgb(torch.from_numpy(bd.srgb_to_linear(clean).numpy() *
                                               + bd.srgb_to_linear(bd.checker_srgb(H, W)).numpy()[..., None] * (1 - a)).clamp(min=0)).clamp(0, 1)
 check("comp == fg over checker in linear light", torch.allclose(out["result"][2][1], comp_ref.float(), atol=1e-6))
 
+print("methods, luminance restore, spill map, one alpha")
+for screen, (a_, b_, c_) in (("green", (1, 0, 2)), ("blue", (2, 0, 1))):
+    for method, ref in (("limit_to_max", np.maximum), ("limit_to_min", np.minimum)):
+        sp = np.maximum(px[:, a_] - ref(px[:, b_], px[:, c_]), 0)
+        full = px.copy(); full[:, a_] -= sp
+        got = bd.despill(torch.from_numpy(px), 1.0, screen, method).numpy()
+        check(f"{screen} {method} == screen channel capped at the {ref.__name__} of the other two",
+              np.abs(got - full).max() < 1e-12)
+luma = lambda x: x[:, 0] * 0.2126 + x[:, 1] * 0.7152 + x[:, 2] * 0.0722
+for method in bd.METHODS:
+    full = bd.despill(torch.from_numpy(px), 1.0, "green", method, restore=1.0).numpy()
+    check(f"{method}: restore 1 keeps each pixel's Rec.709 luminance", np.abs(luma(full) - luma(px)).max() < 1e-12)
+check("defaults (average, restore 0) are the original despill",
+      torch.equal(bd.despill(torch.from_numpy(px), 0.4, "green"),
+                  bd.despill(torch.from_numpy(px), 0.4, "green", "average", 0.0)))
+res = node.run(fg, alpha, "sRGB", "green", 0.5, "checker", method="limit_to_max")["result"]
+_, sp = bd.despill_full(fg[1], "green", "limit_to_max")
+check("spill_map == spill x strength", torch.allclose(res[3][1], (sp[..., 0] * 0.5).clamp(0, 1)))
+check("spill_map is a MASK [N,H,W]", tuple(res[3].shape) == (T, H, W), tuple(res[3].shape))
+res1 = node.run(fg, alpha[:1], "sRGB", "green", 0.5, "checker")["result"]
+check("one alpha frame serves the whole clip",
+      torch.allclose(res1[1][2], bd.despill(fg[2], 0.5, "green") * alpha[0][..., None]))
+u8m, _ = bd.view_rgb({"token": node.run(fg, alpha, "sRGB", "green", 1.0, "checker")["ui"]["despill_token"][0],
+                      "view": "foreground", "strength": 1.0, "method": "limit_to_min", "restore": 0.5,
+                      "roi": [0, 0, W, H], "out_w": W, "out_h": H})
+want = (bd.to_display(bd.despill(fg[0], 1.0, "green", "limit_to_min", 0.5), False) * 255 + 0.5).to(torch.uint8).numpy()
+check("the viewer renders the chosen method and restore", u8m is not None and np.abs(u8m.astype(int) - want.astype(int)).max() <= 1)
+
 print("viewer regions == crops of the full render")
 for view in bd.VIEWS:
     full = bd.render_view(fg[0], alpha[0], fg[0], view, 0.5, "green", "checker", False)

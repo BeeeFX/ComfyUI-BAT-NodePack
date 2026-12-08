@@ -90,7 +90,7 @@ function ensureStyles() {
     s.id = "bat-despill-styles";
     s.textContent = `
 .bat-despill-root { display:flex; flex-direction:column; gap:4px; width:100%; height:100%; box-sizing:border-box;
-  font:12px/1.3 sans-serif; color:#ddd; }
+  font:12px/1.3 sans-serif; color:var(--fg-color, #ddd); }
 .bat-despill-row { display:flex; align-items:center; gap:4px; flex:0 0 auto; flex-wrap:wrap; }
 .bat-despill-row button, .bat-despill-row select { background:#333; color:#ddd; border:1px solid #555; border-radius:4px;
   padding:2px 7px; cursor:pointer; font:inherit; }
@@ -305,6 +305,8 @@ class DespillViewer {
                     token: this.run.token, frame: this.frame, view: this.mode, roi, out_w: outW, out_h: outH,
                     strength: Number(this.w("despill_strength")?.value ?? 0.5), raw: this.raw,
                     screen: this.w("screen")?.value || "green", background: this.w("background")?.value || "checker",
+                    method: this.w("method")?.value || "average",
+                    restore: Number(this.w("luminance_restore")?.value ?? 0),
                 }),
             });
             if (!res.ok) {
@@ -375,7 +377,7 @@ app.registerExtension({
                 onResize: () => { if (v.view && v.shown) v.draw(); },
             });
             if (widget) addBatFullscreen(node, widget, v.root, { title: "🦇 Despill" });
-            for (const name of ["despill_strength", "screen", "background", "colorspace"]) {
+            for (const name of ["despill_strength", "screen", "background", "colorspace", "method", "luminance_restore"]) {
                 const wd = node.widgets?.find((x) => x.name === name);
                 if (!wd) continue;
                 const orig = wd.callback;
