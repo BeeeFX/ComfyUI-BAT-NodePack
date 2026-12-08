@@ -10,7 +10,18 @@
  *
  * If ETC_Core isn't installed, this script does nothing (the pack
  * still works for new workflows that already use Bat_* keys).
+ *
+ * Only migrations whose legacy node is NOT installed are registered. ETC_Core's
+ * engine offers every registered migration it finds in a graph, working node
+ * or not, so with comfyui_controlnet_aux installed beside BAT every workflow
+ * using Canny, LineArt, DWPose… asked to "replace" nodes that ran fine, on
+ * every open and again on every Ctrl+Z ("Keep as-is" isn't remembered). A
+ * migration is for a node that's gone: it fires once its pack is removed.
+ * That is why registration waits for the extension `setup` hook, which the
+ * frontend runs after registerNodes() and before the first workflow loads.
  */
+
+import { app } from "../../scripts/app.js";
 
 console.log("[BAT.Migrations] module loaded");
 
@@ -254,10 +265,11 @@ function qwenInputs(slot, name, oldNode, newNode) {
 
 
 
-// easy-use's two display nodes carry no widgets at all. BAT's equivalents put
-// an `enabled` toggle at index 0, which has to be seeded true — otherwise a
-// migrated readout comes back switched off and silently shows nothing.
-const enableFirst = () => [true];
+// easy-use's two display nodes carry no widgets at all, and neither do BAT's
+// equivalents any more (their `enabled` toggle went in December 2026, see
+// bat_show.py). Map to an empty list so nothing stale is dealt out; a [true]
+// from an older copy of this table is harmless too (bat_show.js drops it).
+const noWidgets = () => [];
 
 // Core's PrimitiveInt / PrimitiveFloat declare `control_after_generate`, which
 // the frontend renders as a second widget; easy-use's Int/Float have only
@@ -503,8 +515,8 @@ const MIGRATIONS = [
     { from: "Bat_VideoBatchFormat",      to: "Bat_BatchFormat", pack: PACK, mapWidgetValues: mapFromVideoBatchFormat },
     { from: "Bat_WanBatchFrameFormat",   to: "Bat_BatchFormat", pack: PACK, mapWidgetValues: mapFromWanFrameFormat },
     // ── easy-use → BAT (no core equivalent exists) ──────────────────────
-    { from: "easy showAnything",        to: "Bat_ShowAny",          pack: PACK, mapWidgetValues: enableFirst },
-    { from: "easy showTensorShape",     to: "Bat_ShowTensorShape",  pack: PACK, mapWidgetValues: enableFirst },
+    { from: "easy showAnything",        to: "Bat_ShowAny",          pack: PACK, mapWidgetValues: noWidgets },
+    { from: "easy showTensorShape",     to: "Bat_ShowTensorShape",  pack: PACK, mapWidgetValues: noWidgets },
     { from: "easy convertAnything",     to: "Bat_ConvertAny",       pack: PACK },
     { from: "easy compare",             to: "Bat_Compare",          pack: PACK },
     { from: "easy lengthAnything",      to: "Bat_ListLength",       pack: PACK },
@@ -554,18 +566,34 @@ const MIGRATIONS = [
  * The queue is drained by etc-node-migration.js as soon as it evaluates, so
  * load order no longer matters and there is nothing to time out.
  */
-function registerAll() {
+function registerAll(list) {
     const reg = window.ETC?.registerNodeMigration;
     if (typeof reg === "function") {
-        for (const m of MIGRATIONS) reg(m);
-        console.log(`[BAT.Migrations] registered ${MIGRATIONS.length} migrations`);
+        for (const m of list) reg(m);
+        console.log(`[BAT.Migrations] registered ${list.length} migrations`);
         return true;
     }
     window.ETC = window.ETC || {};
     window.ETC.pendingNodeMigrations = window.ETC.pendingNodeMigrations || [];
-    window.ETC.pendingNodeMigrations.push(...MIGRATIONS);
-    console.log(`[BAT.Migrations] ETC registry not up yet; queued ${MIGRATIONS.length} migrations`);
+    window.ETC.pendingNodeMigrations.push(...list);
+    console.log(`[BAT.Migrations] ETC registry not up yet; queued ${list.length} migrations`);
     return false;
 }
 
-registerAll();
+/** The migrations whose legacy node type isn't registered in this ComfyUI. */
+function notInstalled(list, registered) {
+    if (!registered) return list;      // no LiteGraph to ask: keep the old behaviour
+    return list.filter((m) => !Object.prototype.hasOwnProperty.call(registered, m.from));
+}
+
+app.registerExtension({
+    name: "BAT.Migrations",
+    setup() {
+        const list = notInstalled(MIGRATIONS, globalThis.LiteGraph?.registered_node_types);
+        const skipped = MIGRATIONS.filter((m) => !list.includes(m)).map((m) => m.from);
+        if (skipped.length) {
+            console.log(`[BAT.Migrations] ${skipped.length} not registered, their nodes are installed here: ${skipped.join(", ")}`);
+        }
+        registerAll(list);
+    },
+});
