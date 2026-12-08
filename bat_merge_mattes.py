@@ -123,9 +123,17 @@ def merge_mattes(primary, secondary, threshold=0.5, fill_holes=16, edge_reach=12
     at 1080p x 300, and `removed` is always empty when cleanup is 0)."""
     want_added, want_removed, want_zone = (bool(w) for w in want)
     p, s = _as_batch(primary), _as_batch(secondary)
-    if p.shape[1:] != s.shape[1:]:
-        raise ValueError(f"primary {tuple(p.shape[1:])} and secondary {tuple(s.shape[1:])} masks "
-                         f"must be the same size.")
+    H, W = int(p.shape[1]), int(p.shape[2])
+    resize = tuple(s.shape[1:]) != (H, W)
+    if resize:
+        # MEMatte is often run at a reduced resolution: bring the secondary up
+        # (or down) to the primary's size, a frame at a time, instead of failing.
+        sh, sw = int(s.shape[1]), int(s.shape[2])
+        if abs((sw / sh) / (W / H) - 1.0) > 0.01:
+            logger.warning("secondary matte is %dx%d, primary %dx%d: the secondary is stretched "
+                           "to fit (different aspect).", sw, sh, W, H)
+        else:
+            logger.info("secondary matte %dx%d resized to the primary's %dx%d", sw, sh, W, H)
     if p.shape[0] != s.shape[0]:
         if s.shape[0] == 1:
             s = s.expand(p.shape[0], -1, -1)
@@ -135,6 +143,14 @@ def merge_mattes(primary, secondary, threshold=0.5, fill_holes=16, edge_reach=12
             raise ValueError(f"primary has {p.shape[0]} frames, secondary {s.shape[0]}: give the "
                              f"same number, or one mask for the whole clip.")
     T = p.shape[0]
+
+    def sec(t):
+        f = s[t]
+        if not resize:
+            return f
+        return torch.nn.functional.interpolate(f[None, None].float(), size=(H, W), mode="bilinear",
+                                               align_corners=False)[0, 0].clamp(0.0, 1.0)
+
     merged = torch.empty(T, *p.shape[1:])
     zone = torch.empty_like(merged) if want_zone else None
     for t in range(T):
@@ -143,9 +159,10 @@ def merge_mattes(primary, secondary, threshold=0.5, fill_holes=16, edge_reach=12
         if zone is not None:
             zone[t] = z
         keep = p[t]
+        st = sec(t)
         if cleanup > 0:
-            keep = keep * (1.0 - float(cleanup) * torch.from_numpy(cleanup_weight(pn, s[t].numpy(), cleanup_distance)))
-        merged[t] = torch.maximum(keep, s[t] * z * float(strength))
+            keep = keep * (1.0 - float(cleanup) * torch.from_numpy(cleanup_weight(pn, st.numpy(), cleanup_distance)))
+        merged[t] = torch.maximum(keep, st * z * float(strength))
         if on_frame is not None:
             on_frame(t)
     stub = torch.zeros(1, 1, 1)
@@ -163,7 +180,9 @@ class BatMergeMattes:
                 "primary": ("MASK", {"tooltip": "The matte you trust most (e.g. CorridorKey 2's alpha). "
                                                 "Everything in it is kept."}),
                 "secondary": ("MASK", {"tooltip": "The matte that fills in (e.g. MEMatte's). It can only "
-                                                  "raise the primary, and only near the primary's subject."}),
+                                                  "raise the primary, and only near the primary's subject.\n"
+                                                  "A different size (MEMatte run at a lower resolution) is "
+                                                  "resized to the primary's."}),
                 "edge_reach": ("INT", {
                     "default": 12, "min": 0, "max": 256,
                     "tooltip": "How far (px) outside the primary's edge the secondary may add detail — "
