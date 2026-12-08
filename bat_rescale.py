@@ -1043,7 +1043,18 @@ def render_pair(entry, p, roi, out_w, out_h, frame_index, magnify="smooth"):
     rms = math.sqrt(mse)
     psnr = float("inf") if mse <= 1e-12 else 10.0 * math.log10(1.0 / mse)
 
-    stacked = torch.cat([a, b], dim=0)
+    # Viewer looks, display only; the numbers above stay on the real values.
+    # exposure: both halves x 2^EV BEFORE quantising, so a scene-linear
+    # plate's superwhites can be brought down into view (and shadows up).
+    # diff: the rescaled half becomes |rescaled - original| x diff_gain, what
+    # the round trip lost, in float rather than from two 8-bit pictures.
+    top, bottom = ref[0], shown[0]
+    if p.get("view") == "diff":
+        bottom = (shown[0] - ref[0]).abs() * float(p.get("diff_gain", 8.0))
+    ev = float(p.get("exposure", 0.0))
+    if ev:
+        top, bottom = top * (2.0 ** ev), bottom * (2.0 ** ev)
+    stacked = torch.cat([top.clamp(0, 1), bottom.clamp(0, 1)], dim=0)
     u8 = (stacked.cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
 
     info = {
@@ -1122,6 +1133,9 @@ def params_from_request(body):
         "box_width": int(_num(body.get("box_width", 1920), 1920, 1, 16384)),
         "box_height": int(_num(body.get("box_height", 1080), 1080, 1, 16384)),
         "box_fit": body.get("box_fit") if body.get("box_fit") in BOX_FITS else "fit",
+        "view": "diff" if body.get("view") == "diff" else "normal",
+        "exposure": _num(body.get("exposure", 0.0), 0.0, -10.0, 10.0),
+        "diff_gain": _num(body.get("diff_gain", 8.0), 8.0, 1.0, 256.0),
     }
 
 
