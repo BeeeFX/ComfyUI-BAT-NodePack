@@ -467,6 +467,35 @@ back to a full queue, both risk rendering something nobody looked at.
 
 ---
 
+## Memory and Cancel
+
+Long batches are where nodes run out of RAM or ignore Cancel, so the pack
+follows a few rules (applied pack-wide in December 2026, each one checked
+bit-identical against the previous output):
+
+- **Allocate outputs once and fill them.** Building per-frame lists and
+  `torch.stack` / `torch.cat`-ing them holds the clip twice at the end
+  (Despill, Uncrop animated, Animated Grade). Blend only where a mask is
+  non-zero, in place on the output copy (Uncrop: was ~5x the plate). Divide /
+  premultiply in place or a few frames at a time (Grid Merge, VACE Batch Tool).
+- **Poll Cancel and report progress per frame or chunk:**
+  `bat_interrupt.check()` and `bat_interrupt.progress(total).update(k)` (both
+  no-ops outside ComfyUI). Despill, Roto, Uncrop animated, Animated Grade, and
+  before them Advanced Blend.
+- **Skip outputs nothing reads.** `bat_prompt_hooks` stamps each pruning
+  node's inputs with what is wired, so the cache stays correct; new nodes
+  read it with `output_wanted(prompt, slot)` and declare only the hidden
+  `PROMPT`, never `UNIQUE_ID` (that puts the node id in the cache key, so a
+  paste re-runs the node and everything after it). Crop / Animated Crop
+  `rect_mask` and Batch Format's grey `control_video` are 1x1 stubs when
+  unwired.
+- **Thumbnail strips** for the canvas editors (Roto, Animated Crop, Animated
+  Grade) come from `bat_strip.preview_strip`: shrunk on torch, encoded on a few
+  threads, and reused while the input batch is the same tensor (an edit no
+  longer re-encodes 240 JPEGs).
+- **Cryptomatte ranks** are read as (id, coverage) channel-pair views; the split
+  fourth channel is paired with its `*_alpha` instead of concatenated.
+
 ## Shared frontend modules
 
 These modules under `web/` are shared by the canvas editors rather than
@@ -618,6 +647,7 @@ python tests/verify_loader.py
 python tests/verify_fullscreen.py
 python tests/verify_profiler.py
 python tests/verify_utility_nodes.py
+python tests/verify_ram_cancel.py          # Cancel per frame, in-place blends, strip reuse, pruned outputs
 python tests/verify_sec_frame_bounds.py
 python tests/verify_sec_frame_cache.py     # backward-pass frame cache stays small
 python tests/verify_sam31_track.py         # tracking ranges vs the old implementation, stub net, CPU

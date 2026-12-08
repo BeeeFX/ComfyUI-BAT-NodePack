@@ -720,8 +720,10 @@ class BatLoader:
             # One frame can't be ragged, so `auto` has nothing to compare
             # against and loads the file as written, same as `keep`; only an
             # explicit `crop` strips the overscan here.
+            # want_preview=False, as for sequences: load() makes the node-face
+            # thumbnail from the result, so the one encoded here was thrown away.
             res = ExrProcessor.process_exr_data(
-                path, False, want_layers=want_layers,
+                path, False, want_preview=False, want_layers=want_layers,
                 conform=(overscan == "crop"))
             if isinstance(res, dict):
                 res = res["result"]

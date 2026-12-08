@@ -152,6 +152,15 @@ def _extract_axis_aligned(image_1hwc_or_nhwc, x, y, w, h, fill):
     return cropped.contiguous()
 
 
+def _wants_rect_mask(prompt):
+    """False only when it is certain nothing reads rect_mask (output 3)."""
+    try:
+        from .bat_prompt_hooks import output_wanted
+    except Exception:              # loaded outside the package (tests)
+        return True
+    return output_wanted(prompt, 3)
+
+
 def _mask_batch(mask):
     """A MASK as (M,H,W). Some nodes emit a bare (H,W) mask, or (M,H,W,1) /
     (M,1,H,W); read as (M,H,W) those took H as the batch size and failed
@@ -317,6 +326,9 @@ class BatCrop:
             "optional": {
                 "mask": ("MASK",),
             },
+            # Only PROMPT, never UNIQUE_ID (that would put the node id in the
+            # cache key): tells the node whether rect_mask is wired.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     # Outputs: `mask` is the cropped *input* alpha/mask (full-white when no
@@ -336,7 +348,7 @@ class BatCrop:
     @classmethod
     def IS_CHANGED(cls, image, crop_x, crop_y, crop_w, crop_h, crop_angle,
                    snap_to, aspect_lock, aspect_ratio,
-                   constrain_to_canvas=True, outside_fill="black", mask=None):
+                   constrain_to_canvas=True, outside_fill="black", mask=None, prompt=None):
         # The image / mask tensors themselves are hashed by ComfyUI; only the
         # widget values need to be in the cache key.
         return (f"{crop_x}|{crop_y}|{crop_w}|{crop_h}|{crop_angle}|{snap_to}|"
@@ -344,9 +356,10 @@ class BatCrop:
 
     def crop(self, image, crop_x, crop_y, crop_w, crop_h, crop_angle,
              snap_to, aspect_lock, aspect_ratio,
-             constrain_to_canvas=True, outside_fill="black", mask=None):
+             constrain_to_canvas=True, outside_fill="black", mask=None, prompt=None):
         n, H, W, c = image.shape
         mask = _mask_batch(mask)
+        want_rect = _wants_rect_mask(prompt)
         # x/y can sit anywhere when angle != 0 (rect rotates about its centre,
         # which may swing the corners outside the image — that's fine, those
         # samples just read as zero from grid_sample's zero-padding). Clamp w/h
@@ -355,6 +368,9 @@ class BatCrop:
         angle = float(crop_angle)
         device = image.device
         dtype = image.dtype
+        # Unwired rect_mask: a 1x1 stub instead of a full-plate MASK per frame
+        # (300 frames of 4K: 10 GB). bat_prompt_hooks keys the cache on it.
+        rect_mask = torch.zeros((1, 1, 1), dtype=dtype, device=device)
 
         # Bring an input mask up to the image's batch + spatial dims if needed.
         in_mask = None
@@ -385,8 +401,9 @@ class BatCrop:
             h = max(1, min(int(crop_h), H - y))
             cropped = image[:, y:y + h, x:x + w, :]
             # Rect's coverage on the original-size canvas.
-            rect_mask = torch.zeros((n, H, W), dtype=dtype, device=device)
-            rect_mask[:, y:y + h, x:x + w] = 1.0
+            if want_rect:
+                rect_mask = torch.zeros((n, H, W), dtype=dtype, device=device)
+                rect_mask[:, y:y + h, x:x + w] = 1.0
             # Cropped input alpha (white if no mask input).
             if in_mask is not None:
                 cropped_mask = in_mask[:, y:y + h, x:x + w].contiguous()
@@ -409,9 +426,10 @@ class BatCrop:
             dst_x0 = src_x0 - x
             dst_y0 = src_y0 - y
             has_overlap = src_x1 > src_x0 and src_y1 > src_y0
-            rect_mask = torch.zeros((n, H, W), dtype=dtype, device=device)
-            if has_overlap:
-                rect_mask[:, src_y0:src_y1, src_x0:src_x1] = 1.0
+            if want_rect:
+                rect_mask = torch.zeros((n, H, W), dtype=dtype, device=device)
+                if has_overlap:
+                    rect_mask[:, src_y0:src_y1, src_x0:src_x1] = 1.0
             if in_mask is not None:
                 cropped_mask = torch.zeros((n, h, w), device=device, dtype=dtype)
                 if has_overlap:
@@ -434,8 +452,9 @@ class BatCrop:
             cropped = _rotated_crop(image, x, y, w, h, angle, outside_fill)
             cx = x + (w - 1) / 2.0
             cy = y + (h - 1) / 2.0
-            rect_mask = _rotated_rect_mask(H, W, cx, cy, w, h, angle, n,
-                                           device, dtype)
+            if want_rect:
+                rect_mask = _rotated_rect_mask(H, W, cx, cy, w, h, angle, n,
+                                               device, dtype)
             if in_mask is not None:
                 cropped_mask = _rotated_crop_mask(in_mask, x, y, w, h, angle,
                                                   outside_fill)
