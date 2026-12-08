@@ -306,8 +306,12 @@ class BatCrop:
                 "crop_h":       ("INT", {"default": 512, "min": 1, "max": 16384}),
                 "crop_angle":   ("FLOAT", {"default": 0.0, "min": -360.0, "max": 360.0, "step": 0.1}),
                 "snap_to":      ("INT", {"default": 8,   "min": 1, "max": 256}),
-                "aspect_lock":  ("BOOLEAN", {"default": False}),
-                "aspect_ratio": ("STRING",  {"default": "free"}),
+                "aspect_lock":  ("BOOLEAN", {"default": False,
+                                             "tooltip": "Keep the box at aspect_ratio while you drag it in the editor."}),
+                "aspect_ratio": ("STRING",  {"default": "free",
+                                             "tooltip": "The ratio aspect_lock keeps: free, or W:H (16:9), W/H, or a "
+                                                        "number (2.39). The preset buttons at the top of the editor "
+                                                        "(16:9, 2.39, 1.85, 1:1, 9:16) fill this in and turn the lock on."}),
                 # When on (default) an axis-aligned crop is clamped to stay
                 # fully inside the image. When off, the rect may extend past
                 # the canvas edge and the out-of-frame area is zero-padded —
