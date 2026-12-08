@@ -176,6 +176,13 @@ JS_PRELUDE = """
         this.mode = info.mode == null ? 0 : info.mode;
         this.inputs = info.inputs || [];
         this.widgets_values = info.widgets_values;
+    },
+    // As frontend 1.52 / 1.58 define it: the socket's link id, looked up in
+    // the graph (and an error on a node outside a graph, like 1.58).
+    getInputLink: function(slot){
+        if (!this.graph) throw new Error("NullGraphError");
+        var inp = this.inputs && this.inputs[slot];
+        return inp && inp.link != null ? (this.graph.getLink(inp.link) || null) : null;
     }};
     function makeType(name) {
         var proto = Object.create(base);

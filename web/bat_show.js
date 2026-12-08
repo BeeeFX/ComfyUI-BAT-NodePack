@@ -185,12 +185,16 @@ function render(node, text) {
 }
 
 /**
- * litegraph has moved links between a plain object and a Map; since 1.49
- * `graph.links[id]` is silently undefined, so ask getLink() first.
+ * The link feeding input `slot`, or null. getInputLink() exists on frontend
+ * 1.52 (ComfyUI 0.37) and 1.58; reading `input.link` instead logs a
+ * deprecation on 1.58. It throws on a node that isn't in a graph yet.
  */
-function getLink(graph, id) {
-    if (id == null || !graph) return null;
-    return graph.getLink?.(id) ?? graph.links?.get?.(id) ?? graph.links?.[id] ?? null;
+function inputLinkOf(node, slot) {
+    try {
+        return node.getInputLink?.(slot) ?? null;
+    } catch (_) {
+        return null;
+    }
 }
 
 function nodeName(n) {
@@ -205,10 +209,7 @@ function describeSource(node) {
     const index = node.inputs?.findIndex((i) => i?.name === "value") ?? -1;
     if (index === -1) return { kind: "unwired" };
     const graph = node.graph;
-    // getInputLink() is the 1.58 way; reading `input.link` logs a deprecation.
-    const link = node.getInputLink
-        ? node.getInputLink(index)
-        : getLink(graph, node.inputs[index].link);
+    const link = inputLinkOf(node, index);
     if (!link) return { kind: "unwired" };
     // A link from the subgraph's own input node (litegraph's SUBGRAPH_INPUT_ID).
     if (link.originIsIoNode || link.origin_id === -10) {
@@ -298,11 +299,10 @@ function migrateLegacyToggle(info) {
  * socket index (1, behind `enabled`). Point it at the socket's index now.
  */
 function relinkInputs(node) {
-    const graph = node.graph;
     (node.inputs || []).forEach((input, i) => {
         // getInputLink(i) resolves the socket's link id, so it finds the link
         // even though its target_slot is the stale one being fixed here.
-        const link = node.getInputLink ? node.getInputLink(i) : getLink(graph, input?.link);
+        const link = inputLinkOf(node, i);
         if (link && link.target_id === node.id && link.target_slot !== i) link.target_slot = i;
     });
 }
