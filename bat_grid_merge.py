@@ -24,7 +24,7 @@ import logging
 
 import torch
 
-from .bat_video_grid_split import grid_tile_indices, grid_tile_rects
+from .bat_video_grid_split import SNAP_CHOICES, SNAP_TOOLTIP, grid_tile_indices, grid_tile_rects, snap_value
 
 logger = logging.getLogger("[Bat_GridMerge]")
 
@@ -95,6 +95,7 @@ class BatGridMerge:
                                "(ceil rounding), and a 1-px guess would misplace "
                                "every tile.",
                 }),
+                "snap_to": (SNAP_CHOICES, {"default": "off", "tooltip": SNAP_TOOLTIP}),
             },
         }
 
@@ -110,7 +111,7 @@ class BatGridMerge:
     )
 
     def merge(self, tiles, columns, rows, overlap, start_index, end_index,
-              width, height, reference=None):
+              width, height, reference=None, snap_to=None):
         # INPUT_IS_LIST hands every input over as a list; the settings are
         # widgets, so each list holds one value.
         columns, rows, overlap = int(columns[0]), int(rows[0]), float(overlap[0])
@@ -143,7 +144,8 @@ class BatGridMerge:
                 f"{len(indices)}. Use the same settings as the Grid Split."
             )
 
-        rects = grid_tile_rects(height, width, rows, columns, overlap)
+        rects = grid_tile_rects(height, width, rows, columns, overlap,
+                                snap_value(snap_to[0] if snap_to else "off"))
         tile_h, tile_w = rects[0][1] - rects[0][0], rects[0][3] - rects[0][2]
         first = tiles[0]
         b, th, tw, c = (int(v) for v in first.shape)

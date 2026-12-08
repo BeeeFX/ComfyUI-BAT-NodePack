@@ -2,12 +2,31 @@ import math
 import torch
 
 
-def grid_tile_rects(h, w, rows, columns, overlap):
+SNAP_CHOICES = ["off", "8", "16", "32", "64"]
+SNAP_TOOLTIP = ("Round each tile's width and height UP to a multiple of this, so a "
+                "model or VAE that crops to 8/16/64 doesn't shave the tile and shift "
+                "it on merge. It only adds overlap. Use the same value on Grid Split "
+                "and Grid Merge. A tile can't be bigger than the frame, so a frame "
+                "smaller than the snap keeps its own size.")
+
+
+def snap_value(snap_to):
+    """'off' / '8' / … (or an int) -> the multiple, 1 for off."""
+    try:
+        return max(1, int(snap_to))
+    except (TypeError, ValueError):
+        return 1
+
+
+def grid_tile_rects(h, w, rows, columns, overlap, snap=1):
     """(y1, y2, x1, x2) of every tile of the grid, row-major.
 
     The one place the tile geometry lives: 🦇 Video Grid Split cuts with it and
     🦇 Grid Merge (bat_grid_merge.py) reassembles with it, so the two can never
     disagree about where a tile came from.
+
+    `snap` rounds the tile size UP to a multiple (more overlap, never less),
+    capped at the frame size.
     """
     # 1. Calculate the Base Tile Size
     base_tile_h = h / rows
@@ -19,6 +38,9 @@ def grid_tile_rects(h, w, rows, columns, overlap):
     #    row), leaving a seam when the tiles were recombined.
     tile_h = min(h, math.ceil(base_tile_h * (1 + overlap)))
     tile_w = min(w, math.ceil(base_tile_w * (1 + overlap)))
+    if snap > 1:
+        tile_h = min(h, math.ceil(tile_h / snap) * snap)
+        tile_w = min(w, math.ceil(tile_w / snap) * snap)
 
     rects = []
     for r in range(rows):
@@ -71,7 +93,10 @@ class VideoGridSplit:
                 # Added start and end index controls
                 "start_index": ("INT", {"default": 0, "min": 0, "max": 4096, "step": 1}),
                 "end_index": ("INT", {"default": -1, "min": -1, "max": 4096, "step": 1}),
-            }
+            },
+            "optional": {
+                "snap_to": (SNAP_CHOICES, {"default": "off", "tooltip": SNAP_TOOLTIP}),
+            },
         }
     
     RETURN_TYPES = ("IMAGE",)
@@ -80,7 +105,7 @@ class VideoGridSplit:
     CATEGORY = "BAT/Video"
     DESCRIPTION = "Split a video frame batch into a grid of sub-clips with optional overlap. Useful for tiled rendering where one input video maps to N output regions."
 
-    def split_video(self, images, columns, rows, overlap, start_index, end_index):
+    def split_video(self, images, columns, rows, overlap, start_index, end_index, snap_to="off"):
         # Input shape: [Batch, Height, Width, Channels]
         b, h, w, c = images.shape
 
@@ -96,7 +121,7 @@ class VideoGridSplit:
             )
 
         # Tiles are views into the batch — slicing, no copy.
-        rects = grid_tile_rects(h, w, rows, columns, overlap)
+        rects = grid_tile_rects(h, w, rows, columns, overlap, snap_value(snap_to))
         output_list = []
         for i in grid_tile_indices(rows, columns, start_index, end_index):
             y1, y2, x1, x2 = rects[i]
