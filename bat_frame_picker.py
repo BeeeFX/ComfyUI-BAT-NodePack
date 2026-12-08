@@ -17,6 +17,7 @@ import io
 import os
 import re
 import logging
+import threading
 from collections import OrderedDict
 
 import numpy as np
@@ -26,7 +27,7 @@ from PIL import Image
 import server
 
 from .bat_loader import read_still
-from .bat_sequence import SequenceHandler
+from .bat_sequence import SequenceHandler, _frame_run
 from .bat_video_loader import (THUMB_DECODE_SLOTS, _fingerprint, _tensor_nbytes,
                                frame_cache_budget, load_batch, load_frames, path_allowed,
                                probe_video)
@@ -38,6 +39,15 @@ VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v")
 
 _FRAME_CACHE: "OrderedDict[tuple, torch.Tensor]" = OrderedDict()
 _FRAME_CACHE_MAX = 8
+
+# Contact-sheet JPEGs, so scrolling back, re-opening a workflow or a second
+# picker on the same plate doesn't decode every frame again. Keyed by the
+# resolved file's fingerprint, so a re-rendered frame is a miss. ~10 KB per
+# 256px thumb: the budget holds a few thousand.
+_THUMB_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
+_THUMB_CACHE_BYTES = 48 * 1024 * 1024
+_THUMB_LOCK = threading.Lock()
+_thumb_total = 0
 
 # What the routes will open, checked on the resolved file (see path_allowed).
 _ALLOWED_EXTS = {e.lstrip(".") for e in IMG_EXTS + VIDEO_EXTS}
@@ -97,6 +107,25 @@ def _source_type(path):
     if path.lower().endswith(VIDEO_EXTS):
         return "video"
     return "image"
+
+
+def sequence_numbers(path, files=None):
+    """The frame numbers of a sequence's files (render.1001.exr -> 1001), in
+    file order: what the artist knows the frames by. The frame run is the
+    pattern's last `#` run, as find_sequence_files() matches it."""
+    parts = _frame_run(path)
+    if parts is None:
+        return []
+    _directory, before, _padding, after = parts
+    out = []
+    for f in (find_sequence_files(path) if files is None else files):
+        name = os.path.basename(f)
+        digits = name[len(before):len(name) - len(after)] if after else name[len(before):]
+        try:
+            out.append(int(digits))
+        except ValueError:
+            out.append(len(out))
+    return out
 
 
 def count_frames(path):
@@ -282,7 +311,13 @@ class BatFramePicker:
                         e.lstrip(".") for e in (IMG_EXTS + VIDEO_EXTS)
                     ),
                 }),
-                "frame_index": ("INT", {"default": 0, "min": 0, "max": 999999}),
+                "frame_index": ("INT", {
+                    "default": 0, "min": 0, "max": 999999,
+                    "tooltip": "Which frame to output, counted from 0 = the "
+                               "first frame of the clip (not the file's frame "
+                               "number). Click a thumbnail to set it; the grid "
+                               "shows each frame's own number (e.g. 1001).",
+                }),
                 "linear_to_srgb": ("BOOLEAN", {"default": False}),
             }
         }
@@ -445,10 +480,24 @@ def _info(path):
     if not path_allowed(path, _ALLOWED_EXTS) or (
             t != "sequence" and not os.path.isfile(path)):
         return {"ok": False, "error": "not a file"}
-    frames = count_frames(path)
+    if t == "sequence":
+        files = find_sequence_files(path)
+        frames = len(files)
+    else:
+        files = None
+        frames = count_frames(path)
     if not frames:
         return {"ok": False, "error": "no frames found", "type": t}
-    return {"ok": True, "type": t, "frames": frames}
+    out = {"ok": True, "type": t, "frames": frames, "first": 0, "numbers": None, "missing": 0}
+    if files:
+        nums = sequence_numbers(path, files)
+        out["first"] = nums[0]
+        out["missing"] = max(0, nums[-1] - nums[0] + 1 - len(nums))
+        # The full list only when it isn't first..first+n-1: a 20k-frame
+        # contiguous sequence then answers in a few bytes.
+        if out["missing"] or nums != list(range(nums[0], nums[0] + len(nums))):
+            out["numbers"] = nums
+    return out
 
 
 @server.PromptServer.instance.routes.get("/bat/frame-picker/frame")
@@ -487,6 +536,14 @@ def _frame_jpeg(path, frame, max_w):
     target = _frame_target(path, frame)
     if not path_allowed(target, _ALLOWED_EXTS) or not os.path.isfile(target):
         return None
+    # A video's frames share one file, so the frame is part of the key; a
+    # sequence frame IS its file.
+    key = (target, _fingerprint(target), frame if _source_type(path) == "video" else 0, int(max_w))
+    with _THUMB_LOCK:
+        hit = _THUMB_CACHE.get(key)
+        if hit is not None:
+            _THUMB_CACHE.move_to_end(key)
+            return hit
     with THUMB_DECODE_SLOTS:
         arr = load_one_frame(path, frame)
 
@@ -498,4 +555,14 @@ def _frame_jpeg(path, frame, max_w):
         img = img.resize((max_w, h), Image.BILINEAR)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=80)
-    return buf.getvalue()
+    body = buf.getvalue()
+    global _thumb_total
+    with _THUMB_LOCK:
+        prev = _THUMB_CACHE.pop(key, None)
+        _thumb_total -= len(prev) if prev else 0
+        _THUMB_CACHE[key] = body
+        _thumb_total += len(body)
+        while _THUMB_CACHE and _thumb_total > _THUMB_CACHE_BYTES:
+            _k, old = _THUMB_CACHE.popitem(last=False)
+            _thumb_total -= len(old)
+    return body

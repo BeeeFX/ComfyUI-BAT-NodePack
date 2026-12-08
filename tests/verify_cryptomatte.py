@@ -78,7 +78,7 @@ def main():
     print("\nby name")
     opt = m.BatCryptomatteMatte.INPUT_TYPES()["optional"]["names"][1]
     check("`names` shows the syntax as a placeholder while empty",
-          opt.get("placeholder") == "car*, -car_wheel (needs metadata)" and opt.get("default") == "")
+          opt.get("placeholder") == "car*, -wheel" and opt.get("default") == "")
     check("manifest read from the Loader's metadata", m._manifest_ids(meta, "CryptoObject00") == ID,
           m._manifest_ids(meta, "CryptoObject00"))
     check("a sequence's metadata list uses its first header",

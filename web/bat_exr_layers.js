@@ -113,7 +113,8 @@ function pickLayer(node, event) {
  * frontend only gives it to multiline textareas), so an empty `names` field
  * gave no hint of its syntax. Show the placeholder as the displayed value
  * while the field is empty. Display only: `value` stays "" and is what gets
- * saved, edited and sent to the server.
+ * saved, edited and sent to the server. Keep placeholders short: a value too
+ * long for the widget makes the canvas drop the label ("names") entirely.
  */
 function showPlaceholders(node, nodeData) {
     const specs = { ...(nodeData?.input?.required || {}), ...(nodeData?.input?.optional || {}) };

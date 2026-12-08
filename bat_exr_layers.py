@@ -259,7 +259,7 @@ class BatCryptomatteMatte:
                 "names": ("STRING", {
                     "default": "",
                     "multiline": False,
-                    "placeholder": "car*, -car_wheel (needs metadata)",
+                    "placeholder": "car*, -wheel",
                     "tooltip": "Pick objects by name instead of (or as well as) "
                                "clicking, like Nuke: comma-separated, * as a "
                                "wildcard, - in front to leave one out, e.g. "
