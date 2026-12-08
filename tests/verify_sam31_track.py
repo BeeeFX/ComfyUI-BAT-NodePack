@@ -189,6 +189,24 @@ def main():
         torch.flip = orig_flip
     check("only one-frame flips (no span-sized copy)", all(s[0] <= 1 for s in seen), seen[:5])
 
+    print("\ngrey clips and 4-D masks")
+    grey = frames[..., :1].clone()
+    g = rt.track(model, grey, init, [0], annotation_idx=7, direction="bidirectional")
+    rgbref = rt.track(model, grey.expand(-1, -1, -1, 3).contiguous(), init, [0],
+                      annotation_idx=7, direction="bidirectional")
+    check("a 1-channel clip tracks like its RGB version", torch.equal(g, rgbref))
+    check("rgb3 is a view for grey (no copy)", rt.rgb3(grey).data_ptr() == grey.data_ptr())
+    import ast
+    seg_src = open(os.path.join(PACK, "bat_sam31_segmenter.py"), encoding="utf-8").read()
+    fn = next(n for n in ast.parse(seg_src).body if isinstance(n, ast.FunctionDef) and n.name == "_mask_seed")
+    ns = {"F": F}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "seg", "exec"), ns)
+    m3 = (torch.rand(5, 16, 32) > 0.5).float()
+    want = ns["_mask_seed"](m3, 2, 16, 32)
+    check("a [B,H,W,1] mask seeds like [B,H,W]", torch.equal(ns["_mask_seed"](m3[..., None], 2, 16, 32), want))
+    check("a [B,1,H,W] mask seeds like [B,H,W]", torch.equal(ns["_mask_seed"](m3[:, None], 2, 16, 32), want))
+    check("a [H,W] mask still works", torch.equal(ns["_mask_seed"](m3[2], 0, 16, 32), want))
+
     print("\nrun registry")
     reg = rt.FrameSource()
     m = (torch.rand(5, 9, 21) > 0.5).float()
