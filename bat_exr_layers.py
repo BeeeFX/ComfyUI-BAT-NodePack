@@ -231,7 +231,9 @@ class BatCryptomatteMatte:
 
         frames, height, width = primary.shape[0], primary.shape[1], primary.shape[2]
 
-        group = self._rank_group(cryptomatte, name, height, width) or [primary]
+        # (id, coverage) channel pairs of every rank, as views: no copy.
+        pairs = (self._rank_group(cryptomatte, name, height, width)
+                 or self._pairs(primary))
 
         mask = torch.zeros((frames, height, width), dtype=torch.float32)
 
@@ -249,12 +251,11 @@ class BatCryptomatteMatte:
         def ids_at(points):
             found = set()
             for x, y in points:
-                for rank in group:
-                    for pair in range(0, rank.shape[-1] - 1, 2):
-                        ident = rank[0, y, x, pair].item()
-                        cover = rank[0, y, x, pair + 1].item()
-                        if ident != 0.0 and cover > 0.0:
-                            found.add(ident)
+                for ids, cov in pairs:
+                    ident = ids[0, y, x].item()
+                    cover = cov[0, y, x].item()
+                    if ident != 0.0 and cover > 0.0:
+                        found.add(ident)
             return found
 
         target_ids = ids_at(positives) - ids_at(negatives)
@@ -278,10 +279,9 @@ class BatCryptomatteMatte:
                 # relative to the magnitude rather than an absolute one
                 # (isclose with rtol=1e-5, atol=0).
                 tol = 1e-5 * abs(tid)
-                for rank in group:
-                    for pair in range(0, rank.shape[-1] - 1, 2):
-                        hit = (rank[f, ..., pair] - tid).abs_().le_(tol)
-                        out.addcmul_(rank[f, ..., pair + 1], hit)
+                for ids, cov in pairs:
+                    hit = (ids[f] - tid).abs_().le_(tol)
+                    out.addcmul_(cov[f], hit)
 
         mask.clamp_(0.0, 1.0)
         return (self._preview(primary), mask)
@@ -308,7 +308,11 @@ class BatCryptomatteMatte:
           separate ``*_alpha``. That drops the second (id, coverage) pair out of
           reach, and with it every object whose rank-1 coverage lives there.
           Rejoining them costs one concat per rank and makes the deeper ranks
-          selectable again.
+          selectable again. They are rejoined as channel PAIRS (views), not by
+          concatenating a 4-channel copy of each rank: ~3.3 GB per rank on
+          100 frames of 2K, just to read the same values.
+
+        Returns a flat list of ``(ids, coverage)`` [N,H,W] views, rank by rank.
         """
         base = re.match(r"^(.*?)\d*$", name).group(1) or name
         numbered, bare = [], []
@@ -321,14 +325,25 @@ class BatCryptomatteMatte:
                 continue
             if value.shape[1] != height or value.shape[2] != width:
                 continue
+            alpha = None
             if value.shape[-1] == 3:
-                alpha = cryptomatte.get(f"{key}_alpha")
-                if isinstance(alpha, torch.Tensor) and alpha.dim() == 3:
-                    value = torch.cat([value, alpha.unsqueeze(-1)], dim=-1)
-            if value.shape[-1] < 2:
+                a = cryptomatte.get(f"{key}_alpha")
+                if isinstance(a, torch.Tensor) and a.dim() == 3:
+                    alpha = a
+            rank_pairs = BatCryptomatteMatte._pairs(value, alpha)
+            if not rank_pairs:
                 continue
-            (numbered if hit.group(1) else bare).append(value)
+            (numbered if hit.group(1) else bare).extend(rank_pairs)
         return numbered or bare
+
+    @staticmethod
+    def _pairs(value, alpha=None):
+        """A rank's (id, coverage) channel pairs as [N,H,W] views. `alpha` is
+        the split fourth channel bat_exr stores beside a 3-channel picture."""
+        chans = [value[..., i] for i in range(value.shape[-1])]
+        if alpha is not None:
+            chans.append(alpha)
+        return [(chans[i], chans[i + 1]) for i in range(0, len(chans) - 1, 2)]
 
     @staticmethod
     def _preview(rank):

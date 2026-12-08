@@ -46,6 +46,8 @@ from collections import OrderedDict
 
 import numpy as np
 import torch
+
+from . import bat_interrupt as _interrupt
 import torch.nn.functional as F
 from PIL import Image
 
@@ -307,18 +309,27 @@ class BatDespill:
             raise ValueError(f"foreground {tuple(foreground.shape[:3])} and alpha {tuple(alpha.shape)} "
                              f"must be the same frames at the same size.")
         linear = colorspace == "linear"
-        fg = foreground[..., :3].float()
-        clean, premult, comp = [], [], []
-        for i in range(fg.shape[0]):          # per frame: a 4K batch x 3 temporaries adds up
-            c = despill(fg[i], despill_strength, screen)
+        fg = foreground[..., :3]
+        n, h, w = int(fg.shape[0]), int(fg.shape[1]), int(fg.shape[2])
+        # The three outputs are allocated once and filled frame by frame.
+        # Building per-frame lists and torch.stack-ing them held every frame
+        # twice at the end: ~60 GB at 4K x 300 frames.
+        clean = torch.empty(n, h, w, 3, dtype=torch.float32)
+        premult = torch.empty_like(clean)
+        comp = torch.empty_like(clean)
+        bar = _interrupt.progress(n)
+        for i in range(n):
+            _interrupt.check()
+            c = despill(fg[i].float(), despill_strength, screen)
             a = alpha[i].float()
-            clean.append(c)
-            premult.append(c * a.clamp(0.0, 1.0)[..., None])
-            comp.append(composite(c, a, background, linear))
+            clean[i] = c
+            torch.mul(c, a.clamp(0.0, 1.0)[..., None], out=premult[i])
+            comp[i] = composite(c, a, background, linear)
+            bar.update(1)
         token = RUNS.register(foreground, alpha, plate, linear)
-        ui = {"despill_token": [token], "w": [int(fg.shape[2])], "h": [int(fg.shape[1])],
-              "frame_count": [int(fg.shape[0])], "has_plate": [plate is not None]}
-        return {"ui": ui, "result": (torch.stack(clean), torch.stack(premult), torch.stack(comp))}
+        ui = {"despill_token": [token], "w": [w], "h": [h],
+              "frame_count": [n], "has_plate": [plate is not None]}
+        return {"ui": ui, "result": (clean, premult, comp)}
 
 
 try:

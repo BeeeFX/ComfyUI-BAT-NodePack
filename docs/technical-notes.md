@@ -107,7 +107,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 
 | Display name                  | Category           | What it does |
 |-------------------------------|--------------------|---|
-| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0). The viewport has a scrubber (`bat_scrub.js`'s frame timeline: grab anywhere on the bar, the drag holds when the pointer leaves it, and only one frame load runs at a time while you drag); after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
+| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0); the backward pass runs on a reversed *view* (`_ReversedFrames`: core's tracker only reads `.shape`/`.device`/`.dtype` and one-frame slices) and writes straight into the output, so no copy of the clip is made (was +2.8 GB on a 3 GB clip, now +0.6 GB; masks bit-identical). The run registry caps its bit-packed masks at 768 MB, newest run always kept. The viewport has a scrubber (`bat_scrub.js`'s frame timeline: grab anywhere on the bar, the drag holds when the pointer leaves it, and only one frame load runs at a time while you drag); after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
 
 ### VACE
 
@@ -467,6 +467,35 @@ back to a full queue, both risk rendering something nobody looked at.
 
 ---
 
+## Memory and Cancel
+
+Long batches are where nodes run out of RAM or ignore Cancel, so the pack
+follows a few rules (applied pack-wide in December 2026, each one checked
+bit-identical against the previous output):
+
+- **Allocate outputs once and fill them.** Building per-frame lists and
+  `torch.stack` / `torch.cat`-ing them holds the clip twice at the end
+  (Despill, Uncrop animated, Animated Grade). Blend only where a mask is
+  non-zero, in place on the output copy (Uncrop: was ~5x the plate). Divide /
+  premultiply in place or a few frames at a time (Grid Merge, VACE Batch Tool).
+- **Poll Cancel and report progress per frame or chunk:**
+  `bat_interrupt.check()` and `bat_interrupt.progress(total).update(k)` (both
+  no-ops outside ComfyUI). Despill, Roto, Uncrop animated, Animated Grade, and
+  before them Advanced Blend.
+- **Skip outputs nothing reads.** `bat_prompt_hooks` stamps each pruning
+  node's inputs with what is wired, so the cache stays correct; new nodes
+  read it with `output_wanted(prompt, slot)` and declare only the hidden
+  `PROMPT`, never `UNIQUE_ID` (that puts the node id in the cache key, so a
+  paste re-runs the node and everything after it). Crop / Animated Crop
+  `rect_mask` and Batch Format's grey `control_video` are 1x1 stubs when
+  unwired.
+- **Thumbnail strips** for the canvas editors (Roto, Animated Crop, Animated
+  Grade) come from `bat_strip.preview_strip`: shrunk on torch, encoded on a few
+  threads, and reused while the input batch is the same tensor (an edit no
+  longer re-encodes 240 JPEGs).
+- **Cryptomatte ranks** are read as (id, coverage) channel-pair views; the split
+  fourth channel is paired with its `*_alpha` instead of concatenated.
+
 ## Shared frontend modules
 
 These modules under `web/` are shared by the canvas editors rather than
@@ -618,8 +647,11 @@ python tests/verify_loader.py
 python tests/verify_fullscreen.py
 python tests/verify_profiler.py
 python tests/verify_utility_nodes.py
+python tests/verify_ram_cancel.py          # Cancel per frame, in-place blends, strip reuse, pruned outputs
 python tests/verify_edge_inputs.py         # empty batches, LATENTs in the list nodes, numpy numbers, box-only prompts
 python tests/verify_sec_frame_bounds.py
+python tests/verify_sec_frame_cache.py     # backward-pass frame cache stays small
+python tests/verify_sam31_track.py         # tracking ranges vs the old implementation, stub net, CPU
 python tests/verify_sam31_web.py
 python tests/verify_matte_temporal_smooth.py [PLATE_DIR ALPHA_NPZ]
 python tests/verify_despill.py

@@ -42,19 +42,19 @@ per-shape opacity / feather / invert, and union-add them all
 (saturating at 1.0).
 """
 
-import base64
 import hashlib
 import json
 import math
 import logging
-from io import BytesIO
 from typing import Optional
 
 import numpy as np
 import torch
 from PIL import Image
 
+from . import bat_interrupt as _interrupt
 from .bat_easing import apply_ease, ease_name
+from .bat_strip import preview_strip
 from .bat_ui_ref import stash_ui
 
 logger = logging.getLogger("[Bat_Roto]")
@@ -317,7 +317,12 @@ class BatRoto:
         global_feather = float(doc.get("global_feather", 0.0))
         if shapes:
             out = np.zeros((n, h, w), dtype=np.float32)
+            bar = _interrupt.progress(n)
             for f in range(n):
+                # Rasterising and feathering every shape per frame takes a
+                # while on long 4K batches: let Cancel stop it between frames.
+                _interrupt.check()
+                bar.update(1)
                 for shape in shapes:
                     # Skip hidden shapes — the canvas eye toggle hides
                     # them from rendering AND drops them from the output.
@@ -384,34 +389,10 @@ class BatRoto:
         # FULL-RES image space (we report the original w/h alongside the
         # thumbs) — the JS scales between display and image-space
         # coordinates itself.
-        frames_b64 = []
-        max_preview_frames = 240
-        # ceil, not floor: `n // 240` was 1 for anything under 480 frames, so a
-        # 479-frame clip shipped all 479 thumbnails despite the cap.
-        stride = max(1, math.ceil(n / max_preview_frames))
-        # Downscale on torch BEFORE leaving the device: the old path converted
-        # every full-res frame to uint8 on the CPU and let PIL shrink it, which
-        # was most of this node's runtime on a long 1080p clip. antialias=True
-        # matches PIL's area-aware BILINEAR resize.
-        r = 720 / max(h, w)
-        th, tw = (max(1, int(h * r)), max(1, int(w * r))) if r < 1 else (h, w)
-        for i in range(0, n, stride):
-            fr = images[i][..., :3]
-            if fr.shape[-1] != 3:
-                # A 1-channel IMAGE: Pillow 13 refuses it as "RGB", show it grey.
-                fr = fr[..., :1].expand(*fr.shape[:-1], 3)
-            if (th, tw) != (h, w):
-                # NCHW-contiguous first: on CPU the antialiased kernel is ~3x
-                # slower on the channels-last view the permute alone gives.
-                fr = torch.nn.functional.interpolate(
-                    fr.permute(2, 0, 1).float().contiguous().unsqueeze(0), size=(th, tw),
-                    mode="bilinear", align_corners=False, antialias=True,
-                )[0].permute(1, 2, 0)
-            arr = (fr.clamp(0, 1) * 255.0 + 0.5).to(torch.uint8).cpu().numpy()
-            im = Image.fromarray(arr, "RGB")
-            buf = BytesIO()
-            im.save(buf, format="JPEG", quality=78)
-            frames_b64.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
+        # Shared with Animated Crop / Animated Grade (bat_strip.py), and reused
+        # while the input batch is the same one: a shape edit re-runs the node
+        # on the same upstream batch and no longer re-encodes the strip.
+        frames_b64, stride = preview_strip(images)
 
         # The strip goes to a sidecar file, not into the prompt history (see
         # bat_ui_ref.py); nothing here is rendered by the frontend itself.

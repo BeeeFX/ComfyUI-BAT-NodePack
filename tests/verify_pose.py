@@ -30,6 +30,7 @@ import sys
 import tempfile
 import types
 import zipfile
+from collections import OrderedDict
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 os.environ["BAT_POSE_ORT_DEVICE"] = "cpu"
@@ -696,6 +697,43 @@ def test_real_inference():
     check("sessions release", released >= 1 and not rt._sessions)
 
 
+def test_preview_busy():
+    """The preview must not run the ONNX models while a job is executing."""
+    print("\n-- preview while a job runs")
+    frame = torch.zeros(1, 32, 48, 3)
+    entry = {"frame": frame[0], "batch": lambda: frame, "meta": {"frame": 0}, "analyses": OrderedDict()}
+    p = p_for()
+    calls = []
+    orig_running, orig_analyse = pose._job_running, pose.analyse_frame
+    pose.analyse_frame = lambda f, pp: calls.append(1) or {"kind": "person", "max_people": int(pp["max_people"]),
+                                                           "people": [], "size": (32, 48)}
+    try:
+        pose._job_running = lambda: True
+        try:
+            pose.render_preview(entry, p, 0)
+            check("a re-run is refused while a job runs", False)
+        except pose.PreviewBusy:
+            check("a re-run is refused while a job runs", not calls)
+        pose._job_running = lambda: False
+        try:
+            pose.render_preview(entry, p, 0)
+        except Exception:
+            pass     # the stub analysis may not draw; only the call matters here
+        check("it runs once the queue is idle", len(calls) == 1)
+        pose._job_running = lambda: True
+        calls.clear()
+        try:
+            pose.render_preview(entry, p, 0)
+            refused = False
+        except pose.PreviewBusy:
+            refused = True
+        except Exception:
+            refused = False
+        check("a redraw from cached detections still works during a job", not refused and not calls)
+    finally:
+        pose._job_running, pose.analyse_frame = orig_running, orig_analyse
+
+
 if __name__ == "__main__":
     test_letterbox()
     test_yolox_decode_and_nms()
@@ -708,6 +746,7 @@ if __name__ == "__main__":
     test_outputs()
     test_downloader()
     test_unload_hook()
+    test_preview_busy()
     test_real_inference()
     print()
     if FAILURES:
