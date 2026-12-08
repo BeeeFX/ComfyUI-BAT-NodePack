@@ -43,8 +43,8 @@ export function gradeCoefficients(bp, wp, lift, gain, mult, off, liftMode) {
     return { a, b };
 }
 
-const CH_KEYS = ["lift", "gain", "gamma", "offset"];
-const CH_IDENTITY = { lift: 0, gain: 1, gamma: 1, offset: 0 };
+export const CH_KEYS = ["lift", "gain", "gamma", "offset"];
+export const CH_IDENTITY = { lift: 0, gain: 1, gamma: 1, offset: 0 };
 
 /**
  * The channel_grade JSON -> { ch: {r,g,b: {lift,gain,gamma,offset}}, sat }.
@@ -90,9 +90,10 @@ export function channelCoefficients(bp, wp, lift, gain, mult, off, gamma, liftMo
  * The channel switch: Master / R / G / B over one set of sliders, so the node
  * stays compact. Master is the node's own widgets; R/G/B edit that channel's
  * trims, stored as JSON in the hidden channel_grade widget. Saturation is one
- * value for the whole grade.
+ * value for the whole grade. Bat_AnimatedGrade's sidebar uses it too, with
+ * read/write going to the keyframe under the playhead.
  */
-function buildChannelPanel({ read, write }) {
+export function buildChannelPanel({ read, write }) {
     const el = document.createElement("div");
     el.className = "bat-grade-channels";
     // Light text in both themes: the panel sits on the preview's dark background.
@@ -122,16 +123,30 @@ function buildChannelPanel({ read, write }) {
     reset.style.cssText = chipStyle(false);
     row1.append(satLabel, sat, satVal, reset);
 
-    const RANGES = { lift: [-0.5, 0.5, 0.001], gain: [0, 2, 0.001], gamma: [0.2, 3, 0.001], offset: [-0.5, 0.5, 0.001] };
+    // gamma is a ratio, so its slider is log2: 0.25 .. 4 with 1.0 in the
+    // middle, like the others' neutral (a linear 0.2 .. 3 put 1.0 at 29%).
+    const RANGES = { lift: [-0.5, 0.5, 0.001], gain: [0, 2, 0.001], gamma: [-2, 2, 0.01], offset: [-0.5, 0.5, 0.001] };
+    const toSlider = (k, v) => (k === "gamma" ? Math.log2(Math.max(v, 1e-6)) : v);
+    const fromSlider = (k, s) => (k === "gamma" ? Math.round(2 ** s * 1000) / 1000 : s);
+    const TIPS = {
+        lift: "Adds to the master lift for this channel (raises its blacks)",
+        gain: "Multiplies the master gain for this channel (scales its whites)",
+        gamma: "Multiplies the master gamma for this channel; 1 = unchanged, centre of the slider",
+        offset: "Adds to the master offset for this channel",
+    };
     const sliders = {};
     for (const k of CH_KEYS) {
         const lab = document.createElement("span"); lab.textContent = k;
         const r = document.createElement("input"); r.type = "range";
         [r.min, r.max, r.step] = RANGES[k].map(String);
+        // Shrink with the grid column: a range's ~130px intrinsic width pushed
+        // the values out of Animated Grade's 200px sidebar.
+        r.style.cssText = "width:100%;min-width:0;";
+        r.title = lab.title = TIPS[k] + " (double-click to reset)";
         const v = document.createElement("span"); v.style.cssText = "text-align:right;font-family:monospace;";
         r.addEventListener("input", () => {
             const cg = read();
-            cg.ch[active][k] = Number(r.value);
+            cg.ch[active][k] = fromSlider(k, Number(r.value));
             write(cg); sync();
         });
         r.addEventListener("dblclick", () => {
@@ -162,14 +177,14 @@ function buildChannelPanel({ read, write }) {
             const s = sliders[k];
             const show = !!ch;
             s.lab.style.display = s.r.style.display = s.v.style.display = show ? "" : "none";
-            if (show) { s.r.value = String(ch[k]); s.v.textContent = ch[k].toFixed(3); }
+            if (show) { s.r.value = String(toSlider(k, ch[k])); s.v.textContent = ch[k].toFixed(3); }
         }
         masterNote.style.display = ch ? "none" : "";
     }
     return { el, sync };
 }
 
-function serialiseChannelGrade(cg) {
+export function serialiseChannelGrade(cg) {
     // Only what differs from identity, so the saved JSON stays short and an
     // untouched node saves "" (and grades exactly as before).
     const out = {};

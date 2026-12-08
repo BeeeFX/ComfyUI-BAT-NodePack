@@ -13,7 +13,9 @@ Bat_Roto and Bat_AnimatedCrop):
     {
         "keyframes": {
             "0":  { blackpoint, whitepoint, lift, gain, multiply, offset,
-                    gamma, clamp_white, clamp_black, ease? },
+                    gamma, clamp_white, clamp_black, ease?,
+                    r_lift?, r_gain?, r_gamma?, r_offset?, g_..., b_...,
+                    saturation? },
             "24": { ... },
             ...
         }
@@ -22,6 +24,11 @@ Bat_Roto and Bat_AnimatedCrop):
 Anything not present in `keyframes` falls back to "no change" defaults
 (lift=0, gain=1, gamma=1, etc) so a freshly-placed node passes the
 input through untouched.
+
+The `<c>_<param>` keys are Bat_Grade's per-channel trims (lift/offset add to
+the master, gain/gamma multiply it) and `saturation` its saturation, as plain
+numbers so they key and ease like everything else. Keys saved before they
+existed simply lack them, which is the identity.
 
 The canvas editor pushes the input image batch as base-64 JPEG thumbs
 (same payload shape as the Roto / AnimatedCrop nodes) so the artist can
@@ -46,7 +53,7 @@ from .bat_ui_ref import stash_ui
 
 # Re-use the grade math from the static node so the two stay in lockstep.
 from .bat_crop import _mask_batch
-from .bat_grade import LIFT_MODES, _apply_grade
+from .bat_grade import CHANNEL_KEYS, LIFT_MODES, _CH_IDENTITY, _apply_grade
 
 logger = logging.getLogger("[Bat_AnimatedGrade]")
 
@@ -62,6 +69,11 @@ _PARAMS = {
     "offset":     0.0,
     "gamma":      1.0,
 }
+_MASTER = tuple(_PARAMS)
+# Per-channel trims + saturation (Bat_Grade's channel_grade, flattened).
+_CHANNEL_PARAMS = {f"{c}_{k}": _CH_IDENTITY[k] for c in "rgb" for k in CHANNEL_KEYS}
+_CHANNEL_PARAMS["saturation"] = 1.0
+_PARAMS.update(_CHANNEL_PARAMS)
 _TOGGLES = ("clamp_white", "clamp_black")
 
 
@@ -157,6 +169,19 @@ def _merge_defaults(kf: dict) -> dict:
     return out
 
 
+def _grade_kwargs(params: dict) -> dict:
+    """Resolved params -> _apply_grade keyword arguments (channel trims as a
+    channel_grade dict, or None when they are all identity)."""
+    kw = {k: float(params[k]) for k in _MASTER}
+    kw["clamp_white"] = bool(params["clamp_white"])
+    kw["clamp_black"] = bool(params["clamp_black"])
+    if any(float(params[k]) != v for k, v in _CHANNEL_PARAMS.items()):
+        cg = {c: {k: float(params[f"{c}_{k}"]) for k in CHANNEL_KEYS} for c in "rgb"}
+        cg["saturation"] = float(params["saturation"])
+        kw["channel_grade"] = cg
+    return kw
+
+
 class BatAnimatedGrade:
     """Per-frame keyframed grade. Output dimensions = input dimensions."""
 
@@ -231,9 +256,7 @@ class BatAnimatedGrade:
         def _param_key(p):
             # Round so float noise in the lerp doesn't split otherwise-equal runs.
             return (
-                tuple(round(float(p[k]), 6) for k in
-                      ("blackpoint", "whitepoint", "lift", "gain",
-                       "multiply", "offset", "gamma")),
+                tuple(round(float(p[k]), 6) for k in _PARAMS),
                 bool(p["clamp_white"]), bool(p["clamp_black"]),
             )
 
@@ -268,16 +291,8 @@ class BatAnimatedGrade:
             graded = _apply_grade(
                 image=batch_img,
                 mask=batch_mask,
-                blackpoint=float(params["blackpoint"]),
-                whitepoint=float(params["whitepoint"]),
-                lift=float(params["lift"]),
-                gain=float(params["gain"]),
-                multiply=float(params["multiply"]),
-                offset=float(params["offset"]),
-                gamma=float(params["gamma"]),
-                clamp_white=bool(params["clamp_white"]),
-                clamp_black=bool(params["clamp_black"]),
                 lift_mode=str(lift_mode),
+                **_grade_kwargs(params),
             )
             if len(runs) == 1:
                 out = graded

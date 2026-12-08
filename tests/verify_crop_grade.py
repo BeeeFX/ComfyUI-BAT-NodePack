@@ -297,12 +297,14 @@ def _js_context():
     ctx.eval(strip_modules(open(os.path.join(PACK, "web", "bat_easing.js"),
                                 encoding="utf-8").read()))
     grade_js = open(os.path.join(PACK, "web", "bat_grade.js"), encoding="utf-8").read()
-    ctx.eval(re.search(r"const CH_KEYS = .*?;\nconst CH_IDENTITY = \{.*?\};", grade_js, re.S).group(0))
+    ctx.eval(re.search(r"const CH_KEYS = .*?;\n(?:export )?const CH_IDENTITY = \{.*?\};", grade_js, re.S)
+             .group(0).replace("export const", "const"))
     for fn in ("gradeCoefficients", "savedBeforeLiftMode", "restoreLegacyLiftMode",
                "parseChannelGrade", "channelCoefficients", "serialiseChannelGrade"):
         ctx.eval(_js_function(grade_js, fn))
     anim_js = open(os.path.join(PACK, "web", "bat_animated_grade.js"), encoding="utf-8").read()
-    ctx.eval(re.search(r"const DEFAULT_GRADE = \{.*?\};", anim_js, re.S).group(0))
+    # DEFAULT_GRADE, the flattened channel defaults, NUMERIC and channelGradeOf.
+    ctx.eval(re.search(r"const DEFAULT_GRADE = \{.*?\n// Resolved params.*?\n\}\n", anim_js, re.S).group(0))
     ctx.eval("var state = { doc: { keyframes: {} } };")
     ctx.eval(_js_function(anim_js, "resolveGradeAtFrame"))
     return ctx
@@ -448,10 +450,72 @@ def test_easing(bg, bag, ctx):
     torch.manual_seed(3)
     img = torch.rand(32, 4, 4, 3)
     out = bag.BatAnimatedGrade().grade(img, json.dumps({"keyframes": kfs}))["result"][0]
-    ref = torch.cat([bg._apply_grade(img[f:f + 1], None, **{
-        k: v for k, v in bag._resolve_grade_at_frame(kfs, f).items()}) for f in range(32)])
+    ref = torch.cat([bg._apply_grade(img[f:f + 1], None, **bag._grade_kwargs(
+        bag._resolve_grade_at_frame(kfs, f))) for f in range(32)])
     check("eased run-grouping == frame-by-frame reference",
           (out - ref).abs().max().item() < 1e-6, f"{(out - ref).abs().max().item():.2e}")
+
+
+def test_animated_channels(bg, bag, ctx):
+    print("\nanimated grade per-channel")
+    # Keys saved before the channel trims existed: no channel keys at all.
+    old = {"0": {"gain": 1.2, "lift": 0.02}, "8": {"gain": 0.9, "gamma": 1.3}}
+    with torch.inference_mode():            # what ComfyUI 0.45 hands a node
+        torch.manual_seed(5)
+        img = torch.rand(12, 4, 4, 3)
+    out = bag.BatAnimatedGrade().grade(img, json.dumps({"keyframes": old}))["result"][0]
+    ref = torch.cat([bg._apply_grade(img[f:f + 1], None, **{
+        k: v for k, v in bag._resolve_grade_at_frame(old, f).items()
+        if k in bag._MASTER or k.startswith("clamp_")}) for f in range(12)])
+    # Not torch.equal: frames sharing params are graded as ONE batch, whose
+    # pow rounds a last bit differently from these one-frame calls (it did
+    # before the channel trims too; checked bit-identical against main).
+    check("old keys (no channel values): the master-only grade",
+          (out - ref).abs().max().item() < 1e-6, f"{(out - ref).abs().max().item():.2e}")
+    check("old keys resolve every channel value to identity",
+          all(bag._resolve_grade_at_frame(old, 4)[k] == v for k, v in bag._CHANNEL_PARAMS.items()))
+
+    kfs = {"0": {"r_gain": 1.0, "saturation": 1.0, "ease": "ease_in_out"},
+           "10": {"r_gain": 2.0, "b_gamma": 0.5, "g_lift": 0.05, "saturation": 0.4, "gain": 1.1}}
+    r5 = bag._resolve_grade_at_frame(kfs, 5)
+    check("r_gain eases between keys like a master param", abs(r5["r_gain"] - 1.5) < 1e-9, str(r5["r_gain"]))
+    check("a channel value missing on one key interpolates from identity",
+          abs(bag._resolve_grade_at_frame(kfs, 5)["b_gamma"] - 0.75) < 1e-9)
+    out = bag.BatAnimatedGrade().grade(img, json.dumps({"keyframes": kfs}))["result"][0]
+    worst = 0.0
+    for f in range(12):
+        p = bag._resolve_grade_at_frame(kfs, f)
+        cg = {c: {k: p[f"{c}_{k}"] for k in bg.CHANNEL_KEYS} for c in "rgb"}
+        cg["saturation"] = p["saturation"]
+        one = bg._apply_grade(img[f:f + 1], None, p["blackpoint"], p["whitepoint"], p["lift"], p["gain"],
+                              p["multiply"], p["offset"], p["gamma"], False, False, channel_grade=json.dumps(cg))
+        worst = max(worst, (out[f:f + 1] - one).abs().max().item())
+    check("render == Bat_Grade's channel_grade at each frame's values", worst < 1e-6, f"{worst:.2e}")
+    check("frame 0 (identity trims) is graded by the master-only path",
+          "channel_grade" not in bag._grade_kwargs(bag._resolve_grade_at_frame(kfs, 0)))
+    if ctx is None:
+        return
+    ctx.eval(f"state.doc.keyframes = {json.dumps(kfs)};")
+    worst = 0.0
+    for f in range(-1, 13):
+        py = bag._resolve_grade_at_frame(kfs, f)
+        js = json.loads(ctx.eval(f"JSON.stringify(resolveGradeAtFrame({f}))"))
+        worst = max(worst, max(abs(py[k] - js[k]) for k in bag._PARAMS))
+    check("JS resolves every channel value like the render, every frame", worst < 1e-9, f"{worst:.2e}")
+    # The preview's pixel maths at frame 7, as paintCanvas runs it.
+    f = 7
+    p = bag._resolve_grade_at_frame(kfs, f)
+    cc = json.loads(ctx.eval(f"(function(){{ var p = resolveGradeAtFrame({f}); return JSON.stringify("
+                             "channelCoefficients(+p.blackpoint, +p.whitepoint, +p.lift, +p.gain, +p.multiply, "
+                             "+p.offset, +p.gamma, 'nuke', channelGradeOf(p))); })()"))
+    worst = 0.0
+    for (r0, g0, b0), want in zip(img[f].reshape(-1, 3).tolist(), out[f].reshape(-1, 3).tolist()):
+        c = [x * cc["A"][i] + cc["B"][i] for i, x in enumerate((r0, g0, b0))]
+        c = [v ** cc["invG"][i] if v > 0 else v for i, v in enumerate(c)]
+        l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        c = [l + (v - l) * cc["sat"] for v in c]
+        worst = max(worst, max(abs(a - b) for a, b in zip(c, want)))
+    check("JS preview pixels == render (channel trims + saturation, mid-ease)", worst < 1e-5, f"{worst:.2e}")
 
 
 def test_lanczos(bu):
@@ -562,6 +626,7 @@ def main():
     test_js_sources()
     ctx = test_lift_mode(bg, bag)
     test_easing(bg, bag, ctx)
+    test_animated_channels(bg, bag, ctx)
     test_lanczos(bu)
     test_sidecar(bc, bg)
     test_round2_js_sources()
