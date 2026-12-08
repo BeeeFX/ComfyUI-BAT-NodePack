@@ -57,6 +57,8 @@ COLORSPACES = ["sRGB", "linear"]
 SCREENS = ["green", "blue"]
 BACKGROUNDS = ["checker", "black", "grey", "white"]
 VIEWS = ["comp", "alpha", "foreground", "premultiplied", "spill", "plate"]
+METHODS = ["average", "limit_to_max", "limit_to_min"]
+_LUMA = (0.2126, 0.7152, 0.0722)          # Rec.709
 _BG_SRGB = {"black": 0.0, "grey": 0.5, "white": 1.0}
 CHECKER_SIZE, CHECKER_LIGHT, CHECKER_DARK = 64, 0.75, 0.5
 SPILL_GAIN = 4.0          # the spill view is |raw - despilled| x this, so small removals show
@@ -78,18 +80,46 @@ def linear_to_srgb(x):
     return torch.where(x >= 0, enc, -enc)
 
 
-def despill(fg, strength, screen="green"):
-    """Average despill on [..., 3] channels-last RGB. strength 0 = untouched, 1 = full."""
+def _luma(x):
+    return x[..., 0:1] * _LUMA[0] + x[..., 1:2] * _LUMA[1] + x[..., 2:3] * _LUMA[2]
+
+
+def despill_full(fg, screen="green", method="average", restore=0.0):
+    """Full-strength despill on [..., 3] RGB -> (despilled, spill [..., 1]).
+
+    average      spill = S - (other two)/2, half of it given to each other
+                 channel (the classic despill, CorridorKey 2's).
+    limit_to_max S limited to the max of the other two (gentle).
+    limit_to_min S limited to the min of the other two (strong).
+    restore      0..1: add back, as neutral grey, the Rec.709 luminance the
+                 despill took out, so despilled areas don't go dark.
+    """
+    r, g, b = fg[..., 0:1], fg[..., 1:2], fg[..., 2:3]
+    s_ch, o1, o2 = (b, r, g) if screen == "blue" else (g, r, b)
+    if method == "limit_to_max":
+        spill = (s_ch - torch.maximum(o1, o2)).clamp(min=0.0)
+    elif method == "limit_to_min":
+        spill = (s_ch - torch.minimum(o1, o2)).clamp(min=0.0)
+    else:
+        spill = (s_ch - (o1 + o2) * 0.5).clamp(min=0.0)
+    give = spill * 0.5 if method == "average" else torch.zeros_like(spill)
+    if screen == "blue":
+        full = torch.cat([r + give, g + give, b - spill], dim=-1)
+    else:
+        full = torch.cat([r + give, g - spill, b + give], dim=-1)
+    restore = float(restore)
+    if restore > 0.0:
+        full = full + (_luma(fg) - _luma(full)) * restore
+    return full, spill
+
+
+def despill(fg, strength, screen="green", method="average", restore=0.0):
+    """Despill on [..., 3] channels-last RGB. strength 0 = untouched, 1 = full.
+    The defaults (average, no restore) are the original despill, unchanged."""
     strength = float(strength)
     if strength <= 0.0:
         return fg
-    r, g, b = fg[..., 0:1], fg[..., 1:2], fg[..., 2:3]
-    if screen == "blue":
-        spill = (b - (r + g) * 0.5).clamp(min=0.0)
-        full = torch.cat([r + spill * 0.5, g + spill * 0.5, b - spill], dim=-1)
-    else:
-        spill = (g - (r + b) * 0.5).clamp(min=0.0)
-        full = torch.cat([r + spill * 0.5, g - spill, b + spill * 0.5], dim=-1)
+    full, _ = despill_full(fg, screen, method, restore)
     if strength >= 1.0:
         return full
     return fg * (1.0 - strength) + full * strength
@@ -129,9 +159,10 @@ def to_display(x, linear):
     return x.clamp(0.0, 1.0)
 
 
-def render_view(fg, alpha, plate, view, strength, screen, bg_name, linear, y0=0, x0=0):
+def render_view(fg, alpha, plate, view, strength, screen, bg_name, linear, y0=0, x0=0,
+                method="average", restore=0.0):
     """One view of one frame region, display sRGB [H,W,3]. Same maths as the outputs."""
-    clean = despill(fg, strength, screen)
+    clean = despill(fg, strength, screen, method, restore)
     a = alpha.clamp(0.0, 1.0)
     if view == "alpha":
         return a[..., None].expand(*a.shape, 3)
@@ -223,6 +254,8 @@ def view_rgb(body):
     out_h = max(1, min(int(body.get("out_h", h)), 4096))
     view = body.get("view") if body.get("view") in VIEWS else "comp"
     strength = 0.0 if body.get("raw") else float(body.get("strength", 0.5))
+    method = body.get("method") if body.get("method") in METHODS else "average"
+    restore = min(1.0, max(0.0, float(body.get("restore", 0.0) or 0.0)))
 
     pick = lambda b: None if b is None else b[min(i, b.shape[0] - 1)]
     a_frame = pick(alpha)
@@ -232,7 +265,7 @@ def view_rgb(body):
     crop = lambda t: None if t is None else t[y:y + h, x:x + w].to(dev, non_blocking=True).float()
     img = render_view(crop(pick(fg)[..., :3]), crop(a_frame), crop(pick(plate)), view, strength,
                       body.get("screen", "green"), body.get("background", "checker"), e["linear"],
-                      y0=y, x0=x)
+                      y0=y, x0=x, method=method, restore=restore)
     chw = img.permute(2, 0, 1).unsqueeze(0)
     # Full resolution first, THEN resize: reducing first would despill averaged
     # pixels, and despill is non-linear (measured up to 88/255 off on the spill view).
@@ -281,19 +314,37 @@ class BatDespill:
             },
             "optional": {
                 "plate": ("IMAGE", {"tooltip": "Optional original clip, for the viewer's Plate view."}),
+                "method": (METHODS, {
+                    "default": "average",
+                    "tooltip": "How much of the screen colour counts as spill.\n"
+                               "average = the classic despill (CorridorKey 2's): the screen channel "
+                               "above the mean of the other two, half given back to each.\n"
+                               "limit_to_max = gentle: the screen channel is capped at the brighter "
+                               "of the other two. Keeps more of the original colour.\n"
+                               "limit_to_min = strong: capped at the darker of the other two. "
+                               "Removes more, can grey out yellows and cyans.",
+                }),
+                "luminance_restore": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                    "tooltip": "Despill takes brightness out with the spill, so hair and edges can "
+                               "go dark. This adds the lost brightness back as neutral grey: "
+                               "0 = off (as before), 1 = all of it.",
+                }),
             },
             # Only PROMPT (never UNIQUE_ID, which would key the cache on the
             # node id): tells the node whether premultiplied / comp are read.
             "hidden": {"prompt": "PROMPT"},
         }
 
-    RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE")
-    RETURN_NAMES = ("foreground", "premultiplied", "comp")
+    RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE", "MASK")
+    RETURN_NAMES = ("foreground", "premultiplied", "comp", "spill_map")
     OUTPUT_TOOLTIPS = (
         "Straight (unpremultiplied) foreground, despilled. Multiply by alpha before laying it over "
         "anything — on its own its edges look soft: the colour carries on past the matte.",
         "Foreground x alpha, in the foreground's encoding. Lay over a background with 'over'.",
         "Foreground over the chosen background, composited in linear light.",
+        "How much spill was taken out per pixel (spill x despill_strength, 0-1). Use it to add "
+        "the new background's colour back where the screen was, or to drive a colour correction.",
     )
     FUNCTION = "run"
     CATEGORY = "BAT/mask"
@@ -304,14 +355,18 @@ class BatDespill:
         "to compare with no despill.")
 
     def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None,
-            prompt=None):
+            prompt=None, method="average", luminance_restore=0.0):
         if alpha.dim() == 4:
             alpha = alpha[..., 0]
         if alpha.dim() == 2:
             alpha = alpha.unsqueeze(0)
-        if foreground.shape[0] != alpha.shape[0] or foreground.shape[1:3] != alpha.shape[1:3]:
+        # One alpha frame can serve the whole clip (a locked-off matte).
+        same_frames = foreground.shape[0] == alpha.shape[0] or alpha.shape[0] == 1
+        if not same_frames or foreground.shape[1:3] != alpha.shape[1:3]:
             raise ValueError(f"foreground {tuple(foreground.shape[:3])} and alpha {tuple(alpha.shape)} "
-                             f"must be the same frames at the same size.")
+                             f"must be the same size, with one alpha per frame or one for the clip.")
+        method = method if method in METHODS else "average"
+        restore = float(luminance_restore or 0.0)
         linear = colorspace == "linear"
         fg = foreground[..., :3]
         n, h, w = int(fg.shape[0]), int(fg.shape[1]), int(fg.shape[2])
@@ -321,17 +376,25 @@ class BatDespill:
         try:
             from .bat_prompt_hooks import output_wanted
             want_premult, want_comp = output_wanted(prompt, 1), output_wanted(prompt, 2)
+            want_spill = output_wanted(prompt, 3)
         except Exception:          # loaded outside the package (tests)
-            want_premult = want_comp = True
+            want_premult = want_comp = want_spill = True
         clean = torch.empty(n, h, w, 3, dtype=torch.float32)
         # Unread outputs are 1x1 stubs (bat_prompt_hooks keys the cache on it).
         premult = torch.empty_like(clean) if want_premult else None
         comp = torch.empty_like(clean) if want_comp else None
+        spill_map = torch.empty(n, h, w, dtype=torch.float32) if want_spill else None
+        strength = float(despill_strength)
         bar = _interrupt.progress(n)
         for i in range(n):
             _interrupt.check()
-            c = despill(fg[i].float(), despill_strength, screen)
-            a = alpha[i].float()
+            f = fg[i].float()
+            c = despill(f, strength, screen, method, restore)
+            a = alpha[min(i, alpha.shape[0] - 1)].float()
+            if spill_map is not None:
+                _, sp = despill_full(f, screen, method, 0.0)
+                torch.mul(sp[..., 0], max(0.0, min(1.0, strength)), out=spill_map[i])
+                spill_map[i].clamp_(0.0, 1.0)
             clean[i] = c
             if premult is not None:
                 torch.mul(c, a.clamp(0.0, 1.0)[..., None], out=premult[i])
@@ -344,7 +407,8 @@ class BatDespill:
         stub = torch.zeros(1, 1, 1, 3)
         return {"ui": ui, "result": (clean,
                                      premult if premult is not None else stub,
-                                     comp if comp is not None else stub)}
+                                     comp if comp is not None else stub,
+                                     spill_map if spill_map is not None else torch.zeros(1, 1, 1))}
 
 
 try:

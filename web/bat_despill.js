@@ -305,6 +305,8 @@ class DespillViewer {
                     token: this.run.token, frame: this.frame, view: this.mode, roi, out_w: outW, out_h: outH,
                     strength: Number(this.w("despill_strength")?.value ?? 0.5), raw: this.raw,
                     screen: this.w("screen")?.value || "green", background: this.w("background")?.value || "checker",
+                    method: this.w("method")?.value || "average",
+                    restore: Number(this.w("luminance_restore")?.value ?? 0),
                 }),
             });
             if (!res.ok) {
@@ -375,7 +377,7 @@ app.registerExtension({
                 onResize: () => { if (v.view && v.shown) v.draw(); },
             });
             if (widget) addBatFullscreen(node, widget, v.root, { title: "🦇 Despill" });
-            for (const name of ["despill_strength", "screen", "background", "colorspace"]) {
+            for (const name of ["despill_strength", "screen", "background", "colorspace", "method", "luminance_restore"]) {
                 const wd = node.widgets?.find((x) => x.name === name);
                 if (!wd) continue;
                 const orig = wd.callback;

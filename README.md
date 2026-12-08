@@ -106,7 +106,7 @@ Names match the Add Node menu; the 🦇 prefix is omitted here.
 | **Grow Mask** | Expand mask edges. |
 | **Erode Mask** | Shrink mask edges. |
 | **Matte Temporal Smooth** | Remove frame-to-frame flicker from a matte. |
-| **Despill** | Despill a keyed foreground; review comp, alpha and spill. |
+| **Despill** | Despill a keyed foreground (average, limit to max/min, luminance restore); review comp, alpha and spill; spill-map output. |
 | **Merge Mattes** | Combine two mattes: fill holes and add edge detail from the second, keep everything in the first. |
 
 ### Colour and compositing
