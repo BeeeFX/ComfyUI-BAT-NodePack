@@ -133,6 +133,22 @@ def main():
         plate.add_(0.0)                          # in-place op bumps _version
         sm.preview_strip(plate)
         check("an in-place change: built again", len(calls) == 3)
+        # ComfyUI runs every node under torch.inference_mode() (0.45 and
+        # later), so the batch an editor strips is an inference tensor, which
+        # has no version counter: reading _version raised, and Roto / Animated
+        # Crop / Animated Grade crashed on every run.
+        with torch.inference_mode():
+            inf = torch.rand(6, 8, 8, 3)
+            try:
+                c1 = sm.preview_strip(inf)
+                c2 = sm.preview_strip(inf)
+                ok, err = True, ""
+            except RuntimeError as e:
+                ok, err = False, str(e)
+        check("an inference tensor builds its strip (no RuntimeError)", ok, err)
+        check("...and the same inference tensor hits the cache", ok and c1 == c2 and len(calls) == 4, len(calls))
+        c3 = sm.preview_strip(inf)                # outside inference_mode too
+        check("...also when read outside inference_mode", c3 == c1 and len(calls) == 4, len(calls))
     finally:
         sm._build = orig
     big = torch.rand(500, 8, 8, 3)
