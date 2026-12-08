@@ -99,9 +99,6 @@ class BatSecSegmenter:
                     "tooltip": "Optional 🦇 SeC Advanced Params node. Unconnected = defaults.",
                 }),
             },
-            # Not a widget, so nothing in widgets_values moves: lets a run with
-            # no prompt address the editor's preview (see _send_preview).
-            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE")
@@ -180,6 +177,19 @@ device, tracking direction and the rest.
             import server
         except ImportError:                       # outside ComfyUI (tests)
             return False
+        # The node id comes from the executing context, not a hidden UNIQUE_ID
+        # input: declaring UNIQUE_ID makes core put the node id in the cache
+        # key (comfy_execution/caching.py), so a paste or a convert-to-subgraph
+        # re-ran the 4B model on an unchanged clip.
+        prompt_id = None
+        if not unique_id:
+            try:
+                from comfy_execution.utils import get_executing_context
+                ctx = get_executing_context()
+                if ctx is not None:
+                    unique_id, prompt_id = ctx.node_id, ctx.prompt_id
+            except Exception:
+                pass
         try:
             instance = server.PromptServer.instance
             if not unique_id or instance.client_id is None:
@@ -189,7 +199,7 @@ device, tracking direction and the rest.
                 "display_node": unique_id,
                 "output": stash_ui(self._preview_payload(frames)),
                 # The frontend drops an "executed" for another workflow's prompt.
-                "prompt_id": getattr(instance, "last_prompt_id", None),
+                "prompt_id": prompt_id or getattr(instance, "last_prompt_id", None),
             }, instance.client_id)
             return True
         except Exception as exc:

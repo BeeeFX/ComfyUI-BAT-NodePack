@@ -372,6 +372,20 @@ def _analysis_key(frame_index, p):
     return (int(frame_index), p["model"], int(p["resolution"]))
 
 
+class PreviewBusy(Exception):
+    """The preview would have to run the models while a job is executing."""
+
+
+def _job_running():
+    """True while ComfyUI is executing a prompt (any node, any client)."""
+    try:
+        import server
+        running, _queued = server.PromptServer.instance.prompt_queue.get_current_queue_volatile()
+        return bool(running)
+    except Exception:
+        return False
+
+
 def render_preview(entry, p, frame_index):
     """The preview picture for one cached frame at the node's output size.
     Re-runs the models only when the cached detections can't answer: another
@@ -382,6 +396,12 @@ def render_preview(entry, p, frame_index):
     an = entry["analyses"].get(key)
     reran = False
     if an is None or an["max_people"] < int(p["max_people"]):
+        # Re-running ONNX from an HTTP request happens outside ComfyUI's model
+        # management, so it must not compete with a job for the GPU. Redrawing
+        # from cached detections (style, size, colours) is always fine.
+        if _job_running():
+            raise PreviewBusy("A job is running: the preview runs the pose models again "
+                              "once it has finished.")
         with _run_lock:
             an = analyse_frame(frame, p)
         entry["analyses"][key] = an
@@ -637,6 +657,8 @@ try:
                                          "X-Bat-Pose": json.dumps({"exact": exact})})
         try:
             canvas, info = await loop.run_in_executor(None, render_preview, entry, p, frame_index)
+        except PreviewBusy as exc:
+            return web.json_response({"error": str(exc), "busy": True}, status=423)
         except Exception as exc:
             logger.warning("preview render failed: %s", exc, exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
