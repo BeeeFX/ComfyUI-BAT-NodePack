@@ -27,7 +27,7 @@ from PIL import Image
 import server
 
 from .bat_loader import read_still
-from .bat_sequence import SequenceHandler, _frame_run
+from .bat_sequence import SequenceHandler
 from .bat_video_loader import (THUMB_DECODE_SLOTS, _fingerprint, _tensor_nbytes,
                                frame_cache_budget, load_batch, load_frames, path_allowed,
                                probe_video)
@@ -111,21 +111,9 @@ def _source_type(path):
 
 def sequence_numbers(path, files=None):
     """The frame numbers of a sequence's files (render.1001.exr -> 1001), in
-    file order: what the artist knows the frames by. The frame run is the
-    pattern's last `#` run, as find_sequence_files() matches it."""
-    parts = _frame_run(path)
-    if parts is None:
-        return []
-    _directory, before, _padding, after = parts
-    out = []
-    for f in (find_sequence_files(path) if files is None else files):
-        name = os.path.basename(f)
-        digits = name[len(before):len(name) - len(after)] if after else name[len(before):]
-        try:
-            out.append(int(digits))
-        except ValueError:
-            out.append(len(out))
-    return out
+    file order: what the artist knows the frames by."""
+    files = find_sequence_files(path) if files is None else files
+    return [n for n, _f in SequenceHandler.pattern_frame_numbers(path, files)]
 
 
 def count_frames(path):

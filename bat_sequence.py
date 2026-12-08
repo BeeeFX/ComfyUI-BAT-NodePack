@@ -175,6 +175,27 @@ class SequenceHandler:
         return (count, max_mtime_ns, total_size)
 
     @staticmethod
+    def pattern_frame_numbers(pattern_path: str, files: List[str]) -> List[Tuple[int, str]]:
+        """``(frame number, file)`` for each of a pattern's files, the number
+        read from the pattern's own frame run (``render.1001.exr`` -> 1001),
+        sorted by number. Unlike extract_frame_numbers() it never guesses from
+        other digits in the name (``shot010_v3.1001.exr``)."""
+        parts = _frame_run(pattern_path)
+        if parts is None:
+            return []
+        _directory, before, _padding, after = parts
+        out = []
+        for f in files:
+            name = os.path.basename(f)
+            digits = name[len(before):len(name) - len(after)] if after else name[len(before):]
+            try:
+                out.append((int(digits), f))
+            except ValueError:
+                continue
+        out.sort()
+        return out
+
+    @staticmethod
     def extract_frame_numbers(file_paths: List[str]) -> List[Tuple[int, str]]:
         """Extract frame numbers from file paths"""
         frame_info = []

@@ -175,7 +175,7 @@ def load(node, path, **kw):
 def test_still(root, node):
     print("\na single still")
     p = f"{root}/seq/plate_1001.png"
-    images, mask, audio, layers, lnames, crypto, meta, rp, fps = load(node, p)
+    images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(node, p)
     ref = np.asarray(Image.open(p).convert("RGBA"), dtype=np.uint8)
     check("one frame", tuple(images.shape), (1, H, W, 3))
     check("RGB matches Pillow exactly", bool(torch.equal(
@@ -234,7 +234,7 @@ def test_exr(root, node):
         print("  .... skipped (no OpenImageIO)")
         return
     p = f"{root}/exr/render_1001.exr"
-    images, mask, audio, layers, lnames, crypto, meta, rp, fps = load(node, p)
+    images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(node, p)
     check("one frame", tuple(images.shape), (1, H, W, 3))
     check("layers found", sorted(layers.keys()), ["N", "depth", "diffuse"])
     # Declared STRING, so it must BE a string — a list here renders as
@@ -292,7 +292,7 @@ def test_exr_sequence(root, node):
     if not HAVE_OIIO:
         print("  .... skipped (no OpenImageIO)")
         return
-    images, mask, audio, layers, lnames, crypto, meta, rp, fps = load(
+    images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(
         node, f"{root}/exr/render_####.exr")
     check("all six frames", tuple(images.shape), (6, H, W, 3))
     # R was written as seed/100, and the frames decode on a thread pool — this
@@ -319,7 +319,7 @@ def test_exr_folder(root, node):
         print("  .... skipped (no OpenImageIO)")
         return
     try:
-        images, mask, audio, layers, lnames, crypto, meta, rp, fps = load(node, f"{root}/exr")
+        images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(node, f"{root}/exr")
     except Exception as exc:
         check("a folder of EXRs loads (it used to go to Pillow and fail)", repr(exc), "no error")
         return
@@ -542,6 +542,79 @@ def test_frame_picker_scale(root):
         fp.load_one_frame = real
 
 
+def test_missing_frames(root, node):
+    print("\nmissing frames, first_frame, fps")
+    opts = BatLoader.INPUT_TYPES()["optional"]
+    check("new widgets appended after overscan, defaults = the old behaviour",
+          (list(opts)[-3:], opts["missing_frames"][1]["default"], opts["fps"][1]["default"]),
+          (["overscan", "missing_frames", "fps"], "warn", 0.0))
+    check("first_frame is a new LAST output (wired slots keep their index)",
+          (len(BatLoader.RETURN_NAMES), BatLoader.RETURN_NAMES[-1], BatLoader.RETURN_TYPES[-1]),
+          (10, "first_frame", "INT"))
+
+    os.makedirs(f"{root}/holes")
+    for f in (1001, 1002, 1005):
+        make_png(f"{root}/holes/h_{f}.png", f - 1000)       # R(0,0) = seed/255
+    pat = f"{root}/holes/h_####.png"
+    r0 = lambda t: round(float(t[0, 0, 0]) * 255)           # noqa: E731 - which file a frame came from
+
+    res = load(node, pat)
+    check("warn (default): the 3 frames that exist, as before",
+          (tuple(res[0].shape)[0], [r0(res[0][i]) for i in range(3)]), (3, [1, 2, 5]))
+    check("...first_frame is the sequence's own number", res[9], 1001)
+    res = load(node, pat, missing_frames="hold")
+    check("hold: 5 frames, the holes filled with the frame before",
+          (tuple(res[0].shape)[0], [r0(res[0][i]) for i in range(5)]), (5, [1, 2, 2, 2, 5]))
+    res = load(node, pat, missing_frames="hold", skip_first_frames=2)
+    check("hold + skip 2: starts at 1003 (held 1002), first_frame 1003",
+          (r0(res[0][0]), res[9]), (2, 1003))
+    try:
+        load(node, pat, missing_frames="error")
+        msg = ""
+    except ValueError as e:
+        msg = str(e)
+    check("error: stops and names the missing range", "1003-1004" in msg and "2 frame" in msg, True)
+    check("an unknown mode falls back to warn",
+          tuple(load(node, pat, missing_frames="bogus")[0].shape)[0], 3)
+
+    check("a still: frame_rate 24, first_frame 0",
+          tuple(load(node, f"{root}/seq/plate_1001.png")[8:10]), (bat_loader.SEQUENCE_FPS, 0))
+    check("fps overrides a sequence's rate", load(node, pat, fps=25.0)[8], 25.0)
+    check("skip on a folder: first_frame is the index",
+          load(node, f"{root}/seq", skip_first_frames=3)[9], 3)
+
+    scan = bat_loader._scan_path(pat)
+    check("node face scan: range and holes",
+          (scan["first"], scan["last"], scan["missing"]), (1001, 1005, 2))
+    check("...a complete sequence has none missing",
+          bat_loader._scan_path(f"{root}/seq/plate_####.png")["missing"], 0)
+
+    if HAVE_OIIO:
+        os.makedirs(f"{root}/fps_exr")
+        for f in (1001, 1002):
+            p = f"{root}/fps_exr/r_{f}.exr"
+            spec = oiio.ImageSpec(W, H, 3, "half")
+            spec.attribute("FramesPerSecond", oiio.TypeDesc("rational"), (24000, 1001))
+            out = oiio.ImageOutput.create(p)
+            out.open(p, spec)
+            out.write_image(np.zeros((H, W, 3), dtype=np.float32))
+            out.close()
+        res = load(node, f"{root}/fps_exr/r_####.exr")
+        check("EXR sequence: frame_rate from the header's framesPerSecond (24000/1001)",
+              round(res[8], 3), 23.976)
+        check("...and `fps` still wins over the header",
+              load(node, f"{root}/fps_exr/r_####.exr", fps=30.0)[8], 30.0)
+        check("an EXR with no framesPerSecond keeps the default",
+              load(node, f"{root}/exr/render_####.exr")[8], bat_loader.SEQUENCE_FPS)
+        import shutil as _sh
+        _sh.copy(f"{root}/fps_exr/r_1002.exr", f"{root}/fps_exr/r_1004.exr")
+        res = load(node, f"{root}/fps_exr/r_####.exr", missing_frames="hold")
+        check("EXR path: hold fills 1003, so 1001-1004 is 4 frames",
+              (tuple(res[0].shape)[0], res[9], len(json.loads(res[6]))), (4, 1001, 4))
+    else:
+        print("  ..   no OpenImageIO: the EXR header fps checks skip")
+
+
 def _write_exr(path, data, names):
     spec = oiio.ImageSpec(data.shape[1], data.shape[0], len(names), "float")
     spec.channelnames = names
@@ -714,6 +787,7 @@ def main():
         test_frame_picker_scale(root)
         test_frame_picker_exr(root)
         test_scan(root, node)
+        test_missing_frames(root, node)
         test_summary_on_load()
         test_is_changed(root, node)     # last: it mutates the material
     finally:
