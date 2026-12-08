@@ -499,6 +499,49 @@ def test_frame_picker(root):
           bool(torch.equal(first, second)), False)
 
 
+def test_frame_picker_scale(root):
+    print("\n🦇 Frame Picker: frame numbers and thumbnail cache")
+    fp = sys.modules["batpack.bat_frame_picker"]
+    info = fp._info(f"{root}/pick/p_####.png")             # 1001..1003
+    check("info: a contiguous sequence sends its first number, no list",
+          (info["frames"], info["first"], info["numbers"], info["missing"]), (3, 1001, None, 0))
+    os.makedirs(f"{root}/gaps")
+    for i, f in enumerate((1001, 1002, 1005)):
+        make_png(f"{root}/gaps/g_{f}.png", i)
+    info = fp._info(f"{root}/gaps/g_####.png")
+    check("info: a sequence with holes lists its numbers and counts the missing",
+          (info["frames"], info["first"], info["numbers"], info["missing"]), (3, 1001, [1001, 1002, 1005], 2))
+    check("frame numbers come from the pattern's # run, not other digits",
+          fp.sequence_numbers(f"{root}/Take #2/plate_####.png"), [1001, 1002, 1003])
+
+    calls = []
+    real = fp.load_one_frame
+    fp.load_one_frame = lambda *a, **k: (calls.append(a), real(*a, **k))[1]
+    try:
+        fp._THUMB_CACHE.clear()
+        fp._thumb_total = 0
+        a = fp._frame_jpeg(f"{root}/gaps/g_####.png", 2, 64)
+        b = fp._frame_jpeg(f"{root}/gaps/g_####.png", 2, 64)
+        check("a second request for the same thumbnail is not decoded again",
+              (len(calls), a == b), (1, True))
+        fp._frame_jpeg(f"{root}/gaps/g_####.png", 2, 128)
+        check("...a different size is its own entry", len(calls), 2)
+        make_png(f"{root}/gaps/g_1005.png", 40)
+        with open(f"{root}/gaps/g_1005.png", "ab") as fh:
+            fh.write(b"\0" * 16)
+        c = fp._frame_jpeg(f"{root}/gaps/g_####.png", 2, 64)
+        check("...and a re-rendered frame is decoded afresh", (len(calls), c != a), (3, True))
+        budget = fp._THUMB_CACHE_BYTES
+        fp._THUMB_CACHE_BYTES = len(c) + 1
+        fp._frame_jpeg(f"{root}/gaps/g_####.png", 0, 64)
+        check("the cache stays inside its byte budget",
+              sum(len(v) for v in fp._THUMB_CACHE.values()) <= len(c) + 1 and fp._thumb_total
+              == sum(len(v) for v in fp._THUMB_CACHE.values()), True)
+        fp._THUMB_CACHE_BYTES = budget
+    finally:
+        fp.load_one_frame = real
+
+
 def _write_exr(path, data, names):
     spec = oiio.ImageSpec(data.shape[1], data.shape[0], len(names), "float")
     spec.channelnames = names
@@ -668,6 +711,7 @@ def main():
         test_deep_stills(root, node)
         test_hash_paths(root, node)
         test_frame_picker(root)
+        test_frame_picker_scale(root)
         test_frame_picker_exr(root)
         test_scan(root, node)
         test_summary_on_load()

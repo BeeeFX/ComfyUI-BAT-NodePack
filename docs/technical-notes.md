@@ -131,7 +131,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 | Display name                  | Category       | What it does |
 |-------------------------------|----------------|---|
 | 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. A box with no points is a valid prompt (SAM takes it); only an empty canvas stops the run. |
-| 🦇 **Frame Picker**           | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
+| 🦇 **Frame Picker**           | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. The grid is virtual (only the rows in view exist, thumbnails load when scrolling pauses), so a 20k-frame sequence is as light as a short one; thumbnails are cached server-side (48 MB LRU, keyed by the file's mtime + size). Cells show the file's own frame number (1001…), the bar shows the range and how many frames are missing; `frame_index` stays an index from 0, so saved workflows pick the same frame. |
 | 🦇 **Filename Prefix**        | `BAT/io`       | Builds output filename prefixes from workflow context, for consistent naming across a render. |
 
 ### Workflow / graph tools
@@ -695,6 +695,7 @@ python tests/verify_sam31_web.py
 
 # Nodes
 python tests/verify_loader.py               # every kind of thing 🦇 Loader reads
+python tests/verify_frame_picker_grid.py    # 🦇 Frame Picker's virtual contact sheet
 python tests/verify_video_loader.py
 python tests/verify_video_combine_inputs.py
 python tests/verify_video_combine_migration.py   # Stable-era workflows load with the right values
