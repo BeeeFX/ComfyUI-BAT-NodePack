@@ -1168,6 +1168,29 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== NODE_TYPE) return;
 
+        // A run that loaded something other than what was asked (start_frame
+        // past the end gives the last frame only) says so, naming the node.
+        const onExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message) {
+            const r = onExecuted ? onExecuted.apply(this, arguments) : undefined;
+            const w = message?.bat_warning;
+            const text = Array.isArray(w) ? w.join(" ") : w;
+            if (text) {
+                try {
+                    app.extensionManager?.toast?.add?.({
+                        severity: "warn",
+                        // The node's own title only when the artist renamed it:
+                        // a fresh node's title IS "🦇 Video Loader".
+                        summary: (this.title && !/Video Loader$/.test(this.title))
+                            ? `🦇 Video Loader · ${this.title}` : "🦇 Video Loader",
+                        detail: text, life: 8000,
+                    });
+                } catch (_) { /* no toast service: the console line below stays */ }
+                console.warn(`[Bat_VideoLoader #${this.id}] ${text}`);
+            }
+            return r;
+        };
+
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;

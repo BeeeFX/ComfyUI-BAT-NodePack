@@ -128,7 +128,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 
 | Display name                  | Category       | What it does |
 |-------------------------------|----------------|---|
-| 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. |
+| 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. A box with no points is a valid prompt (SAM takes it); only an empty canvas stops the run. |
 | 🦇 **BAT Frame Picker**       | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
 | 🦇 **Filename Prefix**        | `BAT/io`       | Builds output filename prefixes from workflow context, for consistent naming across a render. |
 
@@ -209,14 +209,14 @@ is something core does *not* cover — nothing here duplicates a core node.
 |------------------------------|---------------|---|
 | 🦇 **Show Any**              | `BAT/Logic`   | Prints any value on the node face **and passes it through unchanged**, so it can sit inline on a wire — core's `PreviewAny` outputs the *rendering* of its input, not the input, so it cannot. Tensors are summarised (`Tensor(48x1080x1920x3) float32 cuda:0`) rather than dumped. The **enabled** toggle is the interesting part: see *Parked readouts* below. |
 | 🦇 **Show Tensor Shape**     | `BAT/Logic`   | Shape, layout (`batch 48 · 1920x1080 · 3 ch`), dtype, device, value range, mean and memory size — recursing into lists and dicts, so 🦇 Loader's `layers` output can be inspected in one node. Passes the value through and also emits the report as a STRING. |
-| 🦇 **Convert Any**           | `BAT/Convert` | any → STRING / INT / FLOAT / BOOLEAN, picked on the node. Handles the cases `int()` and `bool()` get wrong: `"3.7"` → `3`, and `"false"` / `"0"` / `"no"` → `False` (plain `bool("False")` is `True`). |
+| 🦇 **Convert Any**           | `BAT/Convert` | any → STRING / INT / FLOAT / BOOLEAN, picked on the node. Handles the cases `int()` and `bool()` get wrong: `"3.7"` → `3`, and `"false"` / `"0"` / `"no"` → `False` (plain `bool("False")` is `True`). Numpy numbers and one-element tensors are read as their value. |
 | 🦇 **Any to String**         | `BAT/Convert` | Renders any value as text — `auto` (readable summary), `json`, or `repr` for debugging exact types. Tensors are summarised by shape and range rather than dumped, so a frame batch can't flood the graph. |
 | 🦇 **Number to String**      | `BAT/Convert` | Formats a number as text with zero-padding, fixed precision and affixes: `42` → `0042`, `3` → `v003`, `3.14159` → `3.14`. Padding applies to the integer part only, and a negative keeps its sign outside the zeros (`-0007`). This is the frame-number / version-string node. |
 | 🦇 **Compare**               | `BAT/Logic`   | Two values and an operator → BOOLEAN, for driving a switch off a frame count or a resolution. Core only compares strings. Twelve operators, including the four zero-comparisons (`a > 0`, `a <= 0`, `b > 0`, `b <= 0`) carried over so migrated nodes keep their setting. |
 | 🦇 **Index Switch**          | `BAT/Logic`   | Pass through one of **ten** inputs, chosen by an integer. Core's switch is binary, so choosing between five loaders otherwise takes four chained If/Else nodes. The inputs are **lazy**: the branches you didn't select are never executed, not executed-and-discarded. |
-| 🦇 **List Length**           | `BAT/Logic`   | Item count of a batch, list or string. An image batch reports its frame count. |
-| 🦇 **List Index**            | `BAT/Logic`   | Item N of a batch or list; negative counts from the end. An image batch **keeps its batch dimension**, so the result is still a valid IMAGE. |
-| 🦇 **List Batch**            | `BAT/Logic`   | Joins two batches or lists. Image batches concatenate along frames and must agree on resolution and channel count — mismatches name both shapes rather than failing deep inside torch. |
+| 🦇 **List Length**           | `BAT/Logic`   | Item count of a batch, list or string. An image batch reports its frame count; a LATENT its number of samples. |
+| 🦇 **List Index**            | `BAT/Logic`   | Item N of a batch or list; negative counts from the end. An image batch **keeps its batch dimension**, so the result is still a valid IMAGE; a LATENT stays a LATENT (with that sample's `noise_mask` / `batch_index`). |
+| 🦇 **List Batch**            | `BAT/Logic`   | Joins two batches, lists or LATENTs. Image batches concatenate along frames and must agree on resolution and channel count — mismatches name both shapes rather than failing deep inside torch. |
 
 **Parked readouts, and why the toggle matters.** A display node has to be an
 `OUTPUT_NODE`, or a dead-end readout would never execute at all. But output
@@ -648,6 +648,7 @@ python tests/verify_fullscreen.py
 python tests/verify_profiler.py
 python tests/verify_utility_nodes.py
 python tests/verify_ram_cancel.py          # Cancel per frame, in-place blends, strip reuse, pruned outputs
+python tests/verify_edge_inputs.py         # empty batches, LATENTs in the list nodes, numpy numbers, box-only prompts
 python tests/verify_sec_frame_bounds.py
 python tests/verify_sec_frame_cache.py     # backward-pass frame cache stays small
 python tests/verify_sam31_track.py         # tracking ranges vs the old implementation, stub net, CPU

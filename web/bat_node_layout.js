@@ -282,6 +282,18 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
             });
             ro.observe(el);
             (node._batLayoutObservers ||= []).push(ro);
+            // Disconnect with the node. disposeBatLayout was only called by
+            // Framehold, so every other node's observer outlived it (each
+            // Ctrl+Z rebuilds the whole graph, so they piled up). An
+            // instance-level onRemoved, chained once, covers every caller.
+            if (!node._batLayoutRemovedHooked) {
+                node._batLayoutRemovedHooked = true;
+                const prev = node.onRemoved;
+                node.onRemoved = function () {
+                    disposeBatLayout(this);
+                    return prev?.apply(this, arguments);
+                };
+            }
         } catch (_) { /* no ResizeObserver: sizes stay at their initial values */ }
     }
 
