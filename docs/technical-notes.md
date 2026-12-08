@@ -717,8 +717,8 @@ python tests/verify_profiler.py
 ```
 
 CI (`.github/workflows/tests.yml`) runs every `tests/verify_*.py` on CPU
-against ComfyUI v0.37.0 and v0.45.0, the two versions the studio ships, which
-must pass, and against master, which is informational.
+against ComfyUI v0.45.0, the version the studio ships, which must pass, and
+against master, which is informational.
 
 `verify_utility_nodes.py` is the odd one out: the utility nodes have no live
 preview to diff, so what it guards is the *migration*. Those mappings rewrite
