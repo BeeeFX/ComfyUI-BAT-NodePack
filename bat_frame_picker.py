@@ -28,7 +28,7 @@ import server
 from .bat_loader import read_still
 from .bat_sequence import SequenceHandler
 from .bat_video_loader import (THUMB_DECODE_SLOTS, _fingerprint, _tensor_nbytes,
-                               frame_cache_budget, load_frames, path_allowed,
+                               frame_cache_budget, load_batch, load_frames, path_allowed,
                                probe_video)
 
 logger = logging.getLogger(__name__)
@@ -235,8 +235,12 @@ def _frame_target(path, frame_index):
         return path
 
 
-def load_one_frame(path, frame_index):
-    """Return a single frame as (H,W,3) float32 from a video / sequence / image."""
+def load_one_frame(path, frame_index, full_precision=False):
+    """Return a single frame as (H,W,3) float32 from a video / sequence / image.
+
+    ``full_precision``: decode a video frame through load_batch, which keeps a
+    10/12-bit source's precision (ffmpeg); otherwise the fast 8-bit decoders,
+    which is all the contact-sheet thumbnails need."""
     t = _source_type(path)
     if t == "sequence":
         files = find_sequence_files(path)
@@ -245,6 +249,10 @@ def load_one_frame(path, frame_index):
         idx = max(0, min(int(frame_index), len(files) - 1))
         return _load_image_file(files[idx])
     if t == "video":
+        if full_precision:
+            images, _mask, _meta = load_batch(path, int(frame_index), int(frame_index), 1,
+                                              want_progress=False)
+            return images[0].cpu().numpy().astype(np.float32)
         arr = load_frames(path, int(frame_index), int(frame_index))  # (1,H,W,3) uint8
         return arr[0].astype(np.float32) / 255.0
     return _load_image_file(path)
@@ -314,7 +322,9 @@ class BatFramePicker:
             _FRAME_CACHE.move_to_end(key)
             return (cached,)
 
-        arr = load_one_frame(path, frame_index)  # (H,W,3) float32
+        # Full precision for the node's output: a frame picked from 10/12-bit
+        # ProRes used to come out 8-bit (load_frames is 8-bit only).
+        arr = load_one_frame(path, frame_index, full_precision=True)  # (H,W,3) float32
 
         # Gate on the RESOLVED file's extension, not the pattern string: a
         # sequence declared as `render.####.EXR` (uppercase) or a float .tif

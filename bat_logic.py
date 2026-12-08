@@ -66,6 +66,27 @@ def _is_tensor(value) -> bool:
         return False
 
 
+def _is_latent(value) -> bool:
+    """A LATENT: a dict whose "samples" is the batch. Treated as a batch of its
+    samples, not as a dict of keys (List Length said 1, List Index only took
+    index 0, List Batch returned [a, b] and the sampler downstream crashed)."""
+    return isinstance(value, dict) and _is_tensor(value.get("samples"))
+
+
+def _latent_slice(latent, i):
+    """Item i of a LATENT, keeping it a LATENT (and its per-sample keys)."""
+    n = int(latent["samples"].shape[0])
+    out = dict(latent)
+    out["samples"] = latent["samples"][i:i + 1]
+    m = latent.get("noise_mask")
+    if _is_tensor(m) and m.dim() and int(m.shape[0]) == n:
+        out["noise_mask"] = m[i:i + 1]
+    bi = latent.get("batch_index")
+    if isinstance(bi, (list, tuple)) and len(bi) == n:
+        out["batch_index"] = [bi[i]]
+    return out
+
+
 def _is_array(value) -> bool:
     if _is_tensor(value):
         return True
@@ -227,6 +248,8 @@ class BatListLength:
     def length(self, value=None):
         if value is None:
             return (0,)
+        if _is_latent(value):
+            value = value["samples"]
         if _is_tensor(value):
             return (int(value.shape[0]) if value.dim() else 1,)
         if isinstance(value, (list, tuple, dict, str)):
@@ -293,6 +316,10 @@ class BatListIndex:
         if value is None:
             raise ValueError("🦇 List Index: nothing connected to 'value'.")
 
+        if _is_latent(value):
+            i = self._resolve(index, int(value["samples"].shape[0]))
+            return (_latent_slice(value, i),)
+
         if _is_tensor(value):
             count = int(value.shape[0]) if value.dim() else 1
             i = self._resolve(index, count)
@@ -350,6 +377,19 @@ class BatListBatch:
             return (value_b,)
         if value_b is None:
             return (value_a,)
+
+        if _is_latent(value_a) and _is_latent(value_b):
+            import torch
+            sa, sb = value_a["samples"], value_b["samples"]
+            if sa.shape[1:] != sb.shape[1:]:
+                raise ValueError(
+                    f"🦇 List Batch: cannot join latents {tuple(sa.shape)} and "
+                    f"{tuple(sb.shape)}: everything after the batch dimension has to match.")
+            out = {"samples": torch.cat((sa, sb), dim=0)}
+            ma, mb = value_a.get("noise_mask"), value_b.get("noise_mask")
+            if _is_tensor(ma) and _is_tensor(mb) and ma.shape[1:] == mb.shape[1:]:
+                out["noise_mask"] = torch.cat((ma, mb), dim=0)
+            return (out,)
 
         if _is_tensor(value_a) and _is_tensor(value_b):
             import torch

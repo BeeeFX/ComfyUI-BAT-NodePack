@@ -860,7 +860,9 @@ function buildViewer(node) {
             ctx.rect(clipFrom, v.drawY, clipTo - clipFrom, v.outH);
             ctx.clip();
             if (!scaledLayer) {
-                ctx.imageSmoothingEnabled = true;
+                // Same smoothing as the scaled half: at scale 1 the two must
+                // look identical, whatever the magnify setting.
+                ctx.imageSmoothingEnabled = state.magnify !== "pixels";
                 ctx.imageSmoothingQuality = "high";
                 ctx.drawImage(img, sx, sy, sw, sh, v.drawX, v.drawY, v.outW, v.outH);
             } else {

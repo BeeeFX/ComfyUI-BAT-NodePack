@@ -457,6 +457,41 @@ def main():
     if not any(f"hdr_{len(pipe['stops']) + 1} connected" in t for t in seen):
         failures.append(("an hdr_N past the stop count is reported", repr(seen)))
 
+    # The OCIO config bundled with ETC_Colourspace_Manager is found in any
+    # custom_nodes folder, not only next to BAT (rez ships them in different
+    # packages). Env and the module override still win.
+    import tempfile
+    saved_env = {k: os.environ.pop(k, None) for k in ("OCIO", "BAT_OCIO_CONFIG")}
+    saved_fp = sys.modules.get("folder_paths")
+    try:
+        with tempfile.TemporaryDirectory() as other:
+            cfg = os.path.join(other, "ComfyUI-ETC_Colourspace_Manager", "aces_1.2", "config.ocio")
+            os.makedirs(os.path.dirname(cfg))
+            open(cfg, "w").close()
+            fp = types.ModuleType("folder_paths")
+            fp.get_folder_paths = lambda key: [other] if key == "custom_nodes" else []
+            sys.modules["folder_paths"] = fp
+            if comp._find_ocio_config() != os.path.normpath(cfg):
+                failures.append(("OCIO config found in another custom_nodes folder", repr(comp._find_ocio_config())))
+            os.environ["OCIO"] = "/env/config.ocio"
+            if comp._find_ocio_config() != "/env/config.ocio":
+                failures.append(("$OCIO still wins over the bundled config", repr(comp._find_ocio_config())))
+            del os.environ["OCIO"]
+            fp.get_folder_paths = lambda key: []
+            if comp._find_ocio_config() is not None:
+                failures.append(("no config anywhere -> None", repr(comp._find_ocio_config())))
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if saved_fp is None:
+            sys.modules.pop("folder_paths", None)
+        else:
+            sys.modules["folder_paths"] = saved_fp
+    print("OCIO config lookup: next to BAT, then every custom_nodes folder")
+
     print(f"{n_align} merge configurations x {len(MODES)} transfer modes")
     print("  (residual = worst error as a fraction of its allowance; "
           "1.00 would be exactly at tolerance)")
