@@ -61,6 +61,7 @@ import {
     batReplayLastExecution, batPreviewWillReplay,
 } from "./bat_lifecycle.js";
 import { exposeToSdr, encodeFromLinear, toLinear } from "./bat_transfer.js";
+import { inputConnected, inputLink, namedInputLink, outputNodes } from "./bat_links.js";
 
 const BRACKET_TYPE = "Bat_ExposureBracket";
 const MERGE_TYPE = "Bat_ExposureMerge";
@@ -152,15 +153,6 @@ function syncBracketOutputs(node) {
     }
 }
 
-/** litegraph has moved links between a plain object and a Map; accept both.
- *  The public accessor first: since 1.49 the links live in a Map behind
- *  graph.getLink(), `graph.links[id]` only answers through a compatibility
- *  proxy that is slated to go, and `_links` no longer exists. */
-function getLink(graph, id) {
-    if (id == null || !graph) return null;
-    return graph.getLink?.(id) ?? graph.links?.get?.(id) ?? graph.links?.[id] ?? null;
-}
-
 /**
  * Walk back from a merge node's `bracket` input to the Bat_ExposureBracket
  * feeding it, and return its resolved stop list.
@@ -173,9 +165,8 @@ function getLink(graph, id) {
 function resolveBracketStops(node) {
     const graph = node.graph ?? app.graph;
     if (!graph) return null;
-    let slot = node.inputs?.find((s) => s.name === "bracket");
+    let link = namedInputLink(node, "bracket");
     for (let hop = 0; hop < 8; hop++) {
-        const link = getLink(graph, slot?.link);
         if (!link) return null;
         const src = graph.getNodeById?.(link.origin_id);
         if (!src) return null;
@@ -187,7 +178,7 @@ function resolveBracketStops(node) {
                               str("direction", "down"), str("custom_stops", ""));
         }
         // A reroute-ish node: one input carrying the same thing straight through.
-        if (src.inputs?.length === 1) { slot = src.inputs[0]; continue; }
+        if (src.inputs?.length === 1) { link = inputLink(src, 0); continue; }
         return null;
     }
     return null;
@@ -195,26 +186,16 @@ function resolveBracketStops(node) {
 
 /** Re-sync every Bat_ExposureMerge downstream of this bracket's pipe output. */
 function notifyMergeNodes(node) {
-    const graph = node.graph ?? app.graph;
-    const links = node.outputs?.[0]?.links;
-    if (!graph || !links) return;
     const seen = new Set();
-    const visit = (nodeId, depth) => {
-        if (depth > 8 || seen.has(nodeId)) return;
-        seen.add(nodeId);
-        const n = graph.getNodeById?.(nodeId);
-        if (!n) return;
+    const visit = (n, depth) => {
+        if (!n || depth > 8 || seen.has(n.id)) return;
+        seen.add(n.id);
         if (n.type === MERGE_TYPE || n.comfyClass === MERGE_TYPE) { syncMergeInputs(n); return; }
-        for (const out of n.outputs ?? [])
-            for (const lid of out.links ?? []) {
-                const l = getLink(graph, lid);
-                if (l) visit(l.target_id, depth + 1);
-            }
+        (n.outputs ?? []).forEach((_, slot) => {
+            for (const next of outputNodes(n, slot)) visit(next, depth + 1);
+        });
     };
-    for (const lid of links) {
-        const l = getLink(graph, lid);
-        if (l) visit(l.target_id, 0);
-    }
+    for (const next of outputNodes(node, 0)) visit(next, 0);
 }
 
 // ── the merge ────────────────────────────────────────────────────────────
@@ -236,8 +217,7 @@ function syncMergeInputs(node) {
     const idxOf = (name) => node.inputs.findIndex((s) => s.name === name);
     let lastConnected = 0;
     for (let i = 1; i <= MAX_STOPS; i++) {
-        const s = node.inputs[idxOf(`hdr_${i}`)];
-        if (s && s.link != null) lastConnected = i;
+        if (inputConnected(node, idxOf(`hdr_${i}`))) lastConnected = i;
     }
     const stops = resolveBracketStops(node);
     // Never shrink past a live link: the artist may drop the bracket's count
@@ -256,7 +236,7 @@ function syncMergeInputs(node) {
         // Never remove a connected slot — the user may have wired a later one
         // and then unwired an earlier one; trimming through it would silently
         // drop their link.
-        if (at !== -1 && node.inputs[at].link == null) node.removeInput(at);
+        if (at !== -1 && !inputConnected(node, at)) node.removeInput(at);
     }
     for (let i = 1; i <= MAX_STOPS; i++) {
         const at = idxOf(`hdr_${i}`);

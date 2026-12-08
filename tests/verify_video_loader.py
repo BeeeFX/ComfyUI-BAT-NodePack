@@ -696,7 +696,7 @@ def test_trim_hover_js():
                              { get: (o, k) => (k in o ? o[k] : function () {}), set: () => true });
         }
     """)
-    for name in ("bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
+    for name in ("bat_links.js", "bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
         src = open(os.path.join(PACK, "web", name), encoding="utf-8").read()
         src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
         src = re.sub(r"^export ", "", src, flags=re.M)
@@ -803,7 +803,7 @@ def test_trim_keys_and_typing_js():
         var batTrack = function () { return { dispose() {} }; };
         class Image {}
     """)
-    for name in ("bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
+    for name in ("bat_links.js", "bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
         src = open(os.path.join(PACK, "web", name), encoding="utf-8").read()
         src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
         src = re.sub(r"^export ", "", src, flags=re.M)

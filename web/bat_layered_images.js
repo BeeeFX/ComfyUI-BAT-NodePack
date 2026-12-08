@@ -37,6 +37,7 @@ import { attachZoomControl } from "./bat_zoom_control.js";
 import { compositeStack, paintLayered } from "./bat_layered_core.js";
 import { MODES, MODE_LABELS } from "./bat_blend_modes.js";
 import { makeScrubber } from "./bat_scrub.js";
+import { inputConnected } from "./bat_links.js";
 
 const NODE_TYPE = "Bat_LayeredImages";
 const MAX_LAYERS = 8;          // must match MAX_LAYERS in bat_layered_images.py
@@ -73,9 +74,8 @@ function syncLayerInputs(node) {
 
     let lastConnected = 0;
     for (let i = 1; i <= MAX_LAYERS; i++) {
-        const img = node.inputs[inputIndex(node, `image_${i}`)];
-        const msk = node.inputs[inputIndex(node, `mask_${i}`)];
-        if ((img && img.link != null) || (msk && msk.link != null)) lastConnected = i;
+        if (inputConnected(node, inputIndex(node, `image_${i}`)) ||
+            inputConnected(node, inputIndex(node, `mask_${i}`))) lastConnected = i;
     }
     const want = Math.min(MAX_LAYERS, lastConnected + 1);
 
@@ -91,7 +91,7 @@ function syncLayerInputs(node) {
     for (let i = have; i > want; i--) {
         for (const nm of [`mask_${i}`, `image_${i}`]) {
             const at = inputIndex(node, nm);
-            if (at !== -1 && node.inputs[at].link == null) node.removeInput(at);
+            if (at !== -1 && !inputConnected(node, at)) node.removeInput(at);
         }
     }
 
@@ -130,7 +130,7 @@ function connectedLayers(node) {
     const out = [];
     for (let i = 1; i <= MAX_LAYERS; i++) {
         const at = inputIndex(node, `image_${i}`);
-        if (at !== -1 && node.inputs[at].link != null) out.push(i);
+        if (at !== -1 && inputConnected(node, at)) out.push(i);
     }
     return out;
 }
@@ -827,7 +827,7 @@ function buildEditor(node) {
 
             // Read off the socket, so it is right before the first run too.
             const mat = inputIndex(node, `mask_${slot}`);
-            const hasMask = mat !== -1 && node.inputs[mat].link != null;
+            const hasMask = mat !== -1 && inputConnected(node, mat);
             const mk = document.createElement("span");
             mk.textContent = hasMask ? "▦" : " ";
             mk.title = hasMask ? "This layer has a mask wired" : "No mask on this layer";

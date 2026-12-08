@@ -16,6 +16,9 @@ them throws: the feature just quietly stops working.
 * `graph.links[id]` / `app.graph.links[...]` indexing. Frontend 1.49 moved
   links into a Map behind graph.getLink(id); the object index is a shim that
   will go.
+* Reading `input.link`, `output.links` or `canvas.selected_nodes`. Frontend
+  1.58 logs a deprecation for each read and the fields are slated to go; use
+  the helpers in web/bat_links.js (the only file allowed to fall back to them).
 
 Plain text scanning, no JS engine needed.
 """
@@ -43,7 +46,7 @@ def check(name, bad):
 
 def main():
     files = sorted(glob.glob(os.path.join(PACK, "web", "**", "*.js"), recursive=True))
-    swallow, fixed_arity, links = [], [], []
+    swallow, fixed_arity, links, deprecated = [], [], [], []
     for path in files:
         rel = os.path.relpath(path, PACK)
         lines = open(path, encoding="utf-8").read().split("\n")
@@ -58,11 +61,18 @@ def main():
             if (re.search(r"\bgraph\.links\??\.?\[", line)
                     and "getLink" not in line):
                 links.append(f"{rel}:{i}: {line.strip()[:100]}")
+            # graph.links.get(id) is the Map itself, not a deprecated field.
+            code = re.sub(r"\bgraph\.links\??\.(get|has)\b", "", line.split("//")[0])
+            if (rel != os.path.join("web", "bat_links.js")
+                    and not code.lstrip().startswith("*")
+                    and re.search(r"\.links?\b(?!\s*\()|\bselected_nodes\b", code)):
+                deprecated.append(f"{rel}:{i}: {line.strip()[:100]}")
 
     print(f"\n{len(files)} files under web/")
     check("no widget-callback wrapper swallows what the original throws", swallow)
     check("widget-callback wrappers forward every argument", fixed_arity)
     check("no graph.links[id] indexing (use graph.getLink)", links)
+    check("no input.link / output.links / selected_nodes reads outside bat_links.js", deprecated)
 
     if FAILURES:
         print(f"\n{len(FAILURES)} check(s) failed")
