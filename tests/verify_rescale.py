@@ -742,8 +742,95 @@ def test_processing():
           tuple(res[0].shape) == (6, 12, 16, 3) and res[0].device == rgb.device)
 
 
+def test_sizing():
+    print("\nsizing: box fit / fill / pad, never_upscale, pixel_aspect")
+    P = rescale.plan_size
+    check("defaults are the old plan exactly",
+          P(1080, 1920, "factor", 0.5, 1024, 1.0, 1) == P(1080, 1920, "factor", 0.5, 1024, 1.0, 1,
+                                                          never_upscale=False, pixel_aspect=1.0))
+    check("box fit: 3840x1600 into 1920x1080 is 1920x800",
+          P(1600, 3840, "box", 1, 1, 1, 1, box_w=1920, box_h=1080, box_fit="fit") == (800, 1920))
+    check("box fill: covers the box (2592x1080 before the crop)",
+          P(1600, 3840, "box", 1, 1, 1, 1, box_w=1920, box_h=1080, box_fit="fill") == (1080, 2592))
+    check("never_upscale holds factor 2 at the source size",
+          P(540, 960, "factor", 2.0, 1, 1, 1, never_upscale=True) == (540, 960))
+    check("...and lets a downscale through",
+          P(540, 960, "factor", 0.5, 1, 1, 1, never_upscale=True) == (270, 480))
+    check("pixel_aspect 2 desqueezes: 1000x1000 anamorphic -> 2000x1000",
+          P(1000, 1000, "factor", 1.0, 1, 1, 1, pixel_aspect=2.0) == (1000, 2000))
+    check("...and modes size the desqueezed frame (width 1920)",
+          P(1000, 1000, "width", 1, 1920, 1, 1, pixel_aspect=2.0) == (960, 1920))
+    check("canvas: fill and pad land on the box, fit doesn't",
+          (rescale.box_canvas(1080, 2592, "box", 1920, 1080, "fill"),
+           rescale.box_canvas(800, 1920, "box", 1920, 1080, "pad"),
+           rescale.box_canvas(800, 1920, "box", 1920, 1080, "fit")) == ((1080, 1920), (1080, 1920), (800, 1920)))
+
+    node = rescale.BatRescale()
+    with torch.inference_mode():
+        img = torch.rand(2, 40, 96, 3)
+        msk = torch.ones(2, 40, 96)
+    r = node.run(img, "box", 1, 1, 1, "bilinear", 1, False, box_width=48, box_height=36,
+                 box_fit="pad", mask=msk)["result"]
+    check("pad: output is the box, width/height say so",
+          (tuple(r[0].shape), r[1], r[2]) == ((2, 36, 48, 3), 48, 36), f"{tuple(r[0].shape)} {r[1]}x{r[2]}")
+    check("...the image sits centred on black, the mask is 0 on the border",
+          float(r[0][:, :8].abs().max()) == 0.0 and float(r[0][:, -8:].abs().max()) == 0.0
+          and float(r[4][:, :8].max()) == 0.0 and float(r[4][:, 18].min()) > 0.99)
+    r = node.run(img, "box", 1, 1, 1, "bilinear", 1, False, box_width=48, box_height=36, box_fit="fill")["result"]
+    check("fill: exactly the box, no black anywhere",
+          tuple(r[0].shape) == (2, 36, 48, 3) and float(r[0].min()) > 0.0)
+
+    try:
+        import quickjs           # noqa: F401
+    except ImportError:
+        print("SKIP  sizing JS checks — pip install quickjs")
+        return
+    ctx = _js_context()
+    ctx.eval("""
+        setBatWidgetHidden = function (n, w, h) { w.hidden = h; };
+        globalThis.__plan2 = function (h, w, p) { const r = planSize(h, w, p); return r.h + "x" + r.w; };
+    """)
+    import itertools
+    bad = []
+    for (h, w), mode, fit, nu, pa in itertools.product(
+            [(1080, 1920), (1600, 3840), (37, 61)], ["factor", "width", "long_edge", "megapixels", "box"],
+            ["fit", "fill", "pad"], [False, True], [1.0, 2.0, 1.33]):
+        args = dict(mode=mode, scale=1.7, target=1500, megapixels=2.5, multiple_of=8,
+                    never_upscale=nu, pixel_aspect=pa, box_width=1280, box_height=720, box_fit=fit)
+        py = P(h, w, mode, 1.7, 1500, 2.5, 8, never_upscale=nu, pixel_aspect=pa,
+               box_w=1280, box_h=720, box_fit=fit)
+        js = ctx.eval(f"__plan2({h}, {w}, {json.dumps(args)})")
+        if js != f"{py[0]}x{py[1]}":
+            bad.append(f"{args} {w}x{h}: py {py} js {js}")
+    check("planSize JS mirrors plan_size with box / never_upscale / pixel_aspect", not bad, "; ".join(bad[:3]))
+
+    def shown(mode):
+        names = ["mode", "scale", "target", "megapixels", "box_width", "box_height", "box_fit", "filter"]
+        ctx.eval("globalThis.__n = {widgets: %s};" % json.dumps(
+            [{"name": n, "value": mode if n == "mode" else 0} for n in names]))
+        ctx.eval("syncModeWidgets(__n)")
+        return [w["name"] for w in json.loads(ctx.eval("JSON.stringify(__n.widgets)")) if not w.get("hidden")]
+    check("factor shows scale only", shown("factor") == ["mode", "scale", "filter"])
+    check("width shows target", shown("width") == ["mode", "target", "filter"])
+    check("box shows the box widgets", shown("box") == ["mode", "box_width", "box_height", "box_fit", "filter"])
+    check("match_reference shows none of them", shown("match_reference") == ["mode", "filter"])
+
+    ctx.eval("""globalThis.__r = {widgets: [
+        {name: "never_upscale", value: ""}, {name: "pixel_aspect", value: 1.5},
+        {name: "box_width", value: 1280}, {name: "box_height", value: 720}, {name: "box_fit", value: "nope"}]};""")
+    ctx.eval("repairLegacySizing(__r, {widgets_values: []})")
+    got = {w["name"]: w["value"] for w in json.loads(ctx.eval("JSON.stringify(__r.widgets)"))}
+    check("repair: a stray viewer value and an unknown fit go back to the defaults, good values stay",
+          got == {"never_upscale": False, "pixel_aspect": 1.5, "box_width": 1280, "box_height": 720, "box_fit": "fit"}, str(got))
+    ctx.eval("repairLegacySizing(__r, {widgets_values_named: {mode: 'factor'}})")
+    got = {w["name"]: w["value"] for w in json.loads(ctx.eval("JSON.stringify(__r.widgets)"))}
+    check("repair: a named save from before them gets the defaults",
+          got["pixel_aspect"] == 1.0 and got["box_width"] == 1920)
+
+
 if __name__ == "__main__":
     test_processing()
+    test_sizing()
     test_region_exact()
     test_blend_parity()
     test_plan_size_parity()
