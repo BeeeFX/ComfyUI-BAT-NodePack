@@ -39,8 +39,21 @@ _cache = OrderedDict()          # key -> (weakref to tensor, frames_b64, stride)
 _lock = threading.Lock()
 
 
+def _version(t):
+    # Inference tensors (anything made under torch.inference_mode(), which is
+    # how ComfyUI runs every node) have no version counter: reading _version
+    # raises RuntimeError, not AttributeError, so getattr's default never
+    # fires. They are keyed on identity, pointer and shape alone — an upstream
+    # output edited in place would be a bug in that node anyway, since ComfyUI
+    # caches and shares outputs between consumers.
+    try:
+        return t._version
+    except (AttributeError, RuntimeError):
+        return None
+
+
 def _key(t):
-    return (id(t), t.data_ptr(), tuple(t.shape), getattr(t, "_version", 0))
+    return (id(t), t.data_ptr(), tuple(t.shape), _version(t))
 
 
 def _encode(arr):
