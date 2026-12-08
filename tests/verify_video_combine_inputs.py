@@ -165,12 +165,17 @@ def main():
 
     print("\nnothing else changed")
     face = json.loads(json.dumps(it))
-    check("/object_info still lists only `audio` as optional",
-          list(face["optional"].keys()) == ["audio"], repr(face["optional"]))
+    # `start_frame` (8 Dec 2026) is the one deliberate addition: a socket
+    # (forceInput), appended last, so no widget slot moves. No codec name may
+    # appear here.
+    check("/object_info lists only `audio` and the `start_frame` socket as optional",
+          list(face["optional"].keys()) == ["audio", "start_frame"], repr(face["optional"]))
+    check("...and start_frame is a socket, not a widget",
+          face["optional"]["start_frame"][1].get("forceInput") is True)
     check("validation walks the same keys",
           set(it["required"]) | set(it["optional"]) ==
-          {"images", "frame_rate", "filename_prefix", "format", "save_output", "audio"})
-    check("input_order is unchanged", list(it["optional"].keys()) == ["audio"])
+          {"images", "frame_rate", "filename_prefix", "format", "save_output", "audio", "start_frame"})
+    check("input_order is unchanged", list(it["optional"].keys()) == ["audio", "start_frame"])
 
     print("\ntemp files are unique per encode")
     import tempfile
