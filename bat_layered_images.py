@@ -275,7 +275,8 @@ class BatLayeredImages:
             opt[f"mask_{i + 1}"] = ("MASK", {
                 "tooltip": f"Optional alpha for layer {i + 1}. White = this layer "
                            f"shows, black = what is underneath shows. Multiplied "
-                           f"with the layer's opacity."})
+                           f"with the layer's opacity.\nLeft unwired, an RGBA "
+                           f"image_{i + 1} uses its own alpha; a wired mask wins."})
         opt["resize_mode"] = (RESIZE_MODES, {
             "default": "match_first",
             "tooltip": "Layers are rarely all the same size. This picks the "
@@ -367,9 +368,13 @@ class BatLayeredImages:
         for _, img, mask in found:
             t = img.to(torch.float32)
             if t.shape[-1] > 3:
-                # Drop any alpha the upstream node carried: it would otherwise
-                # be blended as a colour channel. A real alpha belongs on the
-                # mask input, where it can act as one.
+                # An RGBA layer: its alpha is the layer's alpha when no mask is
+                # wired, so it composites "over" as an artist expects (it used
+                # to be dropped, and the layer came out as an opaque rectangle).
+                # A wired mask still wins. Either way the alpha leaves the
+                # colour channels, where it would be blended as a colour.
+                if mask is None:
+                    mask = t[..., 3]
                 t = t[..., :3]
             imgs.append(t)
             masks.append(mask)

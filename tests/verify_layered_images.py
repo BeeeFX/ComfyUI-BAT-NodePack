@@ -584,6 +584,20 @@ def main():
         want_rgb, want_a = m.composite([(base[f:f + 1], None), (top, a)], cfg)
         assert torch.allclose(res["result"][0][f:f + 1], want_rgb, atol=1e-6), f
         assert torch.allclose(res["result"][1][f:f + 1], want_a[..., 0], atol=1e-6), f
+    # An RGBA layer with no mask wired composites with its own alpha; a wired
+    # mask still wins. (Its alpha used to be dropped: an opaque rectangle.)
+    alpha = torch.rand(1, H, W, generator=torch.Generator().manual_seed(8))
+    top4 = torch.cat([top, alpha[..., None]], dim=-1)
+    two = json.dumps({"layers": [{"slot": 1, "mode": "normal"}, {"slot": 2, "mode": "normal"}]})
+    cfg2 = [{"mode": "normal", "opacity": 1.0, "enabled": True}] * 2
+    r4 = m.BatLayeredImages().run(layers=two, image_1=base[:1], image_2=top4, resize_filter="area")
+    want_rgb, _ = m.composite([(base[:1], None), (top, alpha[..., None])], cfg2)
+    assert torch.allclose(r4["result"][0], want_rgb, atol=1e-6), "RGBA alpha not used"
+    wired = torch.ones(1, H, W)
+    r5 = m.BatLayeredImages().run(layers=two, image_1=base[:1], image_2=top4, mask_2=wired,
+                                  resize_filter="area")
+    assert torch.allclose(r5["result"][0], top, atol=1e-6), "a wired mask should win over RGBA alpha"
+    print("RGBA layer: its alpha composites when no mask is wired; a wired mask wins")
     # The payload now lives in a sidecar (bat_ui_ref.py): the history keeps only
     # the token, and the JS resolves it back to exactly this dict.
     assert set(res["ui"]) == {"bat_ui"}, sorted(res["ui"])
