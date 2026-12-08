@@ -42,6 +42,7 @@ import { addBatFullscreen } from "./bat_fullscreen.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
 import { attachZoomControl } from "./bat_zoom_control.js";
 import { easeName, applyEase, EASES, EASE_LABELS } from "./bat_easing.js";
+import { constrainRotatedXY } from "./bat_crop_geom.js";
 
 const NODE_TYPE = "Bat_AnimatedCrop";
 
@@ -411,8 +412,20 @@ function buildEditor(node) {
         return rectAtFrame(state.currentFrame);
     }
     function rectAtFrame(f) {
-        return interpolateRect(state.doc.keyframes, f,
-            { imgW: state.imgW, imgH: state.imgH, seed: state.doc.seed });
+        return constrainRect(interpolateRect(state.doc.keyframes, f,
+            { imgW: state.imgW, imgH: state.imgH, seed: state.doc.seed }));
+    }
+    // With "constrain to canvas" on, the backend slides every rotated rect
+    // (keyed or interpolated) so its rotated bounding box stays on the plate
+    // (bat_crop.constrain_rotated_rect). Do the same here, so the box drawn
+    // and dragged is the one that renders; it used to stay where it was
+    // dragged, off the plate, while the output showed the slid-in framing.
+    // Axis-aligned rects are already clamped by the drag code.
+    function constrainRect(r) {
+        if (!r || !constrained() || !state.imgW || !state.imgH) return r;
+        if (!(Math.abs(r.angle || 0) > 1e-3)) return r;
+        const p = constrainRotatedXY(r.x, r.y, r.w, r.h, r.angle, state.imgW, state.imgH);
+        return { ...r, x: p.x, y: p.y };
     }
 
     function easeTargets() {
@@ -458,6 +471,7 @@ function buildEditor(node) {
     }
 
     function writeRect(r) {
+        r = constrainRect(r);
         const kf = editableKeyframe();
         kf.x = r.x; kf.y = r.y; kf.w = r.w; kf.h = r.h; kf.angle = r.angle;
         persist();
@@ -1468,15 +1482,20 @@ function buildEditor(node) {
     // Nodes 2.0 wheel exemption apply (see bat_zoom_control.js).
     attachZoomControl({ wrap: canvasWrap, canvas, state, onChange: render, corner: "bl", scope: root });
 
-    // Re-clamp every axis-aligned keyframe rect back inside the canvas when
-    // the artist turns "constrain to canvas" on. Called from the widget's
+    // Re-clamp every keyframe rect back inside the canvas when the artist
+    // turns "constrain to canvas" on (rotated ones as the backend does). Called from the widget's
     // callback (wired in onNodeCreated).
     node._batAnimCropReclamp = () => {
         if (!constrained() || !state.imgW || !state.imgH) return;
         let changed = false;
         for (const k of Object.keys(state.doc.keyframes)) {
             const r = state.doc.keyframes[k];
-            if (Math.abs(r.angle || 0) > 1e-3) continue;   // rotated: leave alone
+            if (Math.abs(r.angle || 0) > 1e-3) {
+                const p = constrainRotatedXY(r.x, r.y, r.w, r.h, r.angle,
+                                             state.imgW, state.imgH);
+                if (p.x !== r.x || p.y !== r.y) { r.x = p.x; r.y = p.y; changed = true; }
+                continue;
+            }
             const w = Math.min(r.w, state.imgW);
             const h = Math.min(r.h, state.imgH);
             const x = Math.min(Math.max(0, r.x), state.imgW - w);

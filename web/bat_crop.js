@@ -19,6 +19,7 @@ import { app } from "../../scripts/app.js";
 import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
 import { attachZoomControl } from "./bat_zoom_control.js";
 import { batTrack, batReplayLastExecution } from "./bat_lifecycle.js";
+import { constrainRotatedXY } from "./bat_crop_geom.js";
 
 const NODE_TYPE = "Bat_Crop";
 
@@ -131,10 +132,19 @@ function makeEditor(node) {
         // Off when the artist unlocked "constrain to canvas" — the rect may
         // then extend past the edge and the backend zero-pads the overhang.
         if (!constrained()) return;
-        // When the rect is rotated it can legitimately stick out past the
-        // image bounds (the backend grid_sample handles that with zero
-        // padding); only clamp in the axis-aligned case.
-        if (Math.abs(get("crop_angle") || 0) > 1e-3) return;
+        // A rotated rect is slid so its rotated bounding box stays on the
+        // plate, exactly as the backend does (bat_crop.constrain_rotated_rect).
+        // This used to return early, so the box stayed where it was dragged
+        // (off the plate) while the render slid it back inside.
+        const ang = get("crop_angle") || 0;
+        if (Math.abs(ang) > 1e-3) {
+            const p = constrainRotatedXY(get("crop_x") | 0, get("crop_y") | 0,
+                                         get("crop_w") | 0, get("crop_h") | 0,
+                                         ang, state.imgW, state.imgH);
+            if (p.x !== get("crop_x")) set("crop_x", p.x);
+            if (p.y !== get("crop_y")) set("crop_y", p.y);
+            return;
+        }
         let x = get("crop_x") | 0, y = get("crop_y") | 0;
         let w = get("crop_w") | 0, h = get("crop_h") | 0;
         x = Math.max(0, Math.min(x, Math.max(0, state.imgW - 1)));
@@ -437,6 +447,7 @@ function makeEditor(node) {
             let deg = base.startAngDeg + (curAng - base.startMouseAng) * 180 / Math.PI;
             deg = ((deg + 180) % 360 + 360) % 360 - 180;
             set("crop_angle", +deg.toFixed(1));
+            clampRectToImage();   // rotating near an edge slides it in
             return;
         }
 
@@ -608,6 +619,7 @@ function makeEditor(node) {
         set("crop_y", y);
         set("crop_w", w);
         set("crop_h", h);
+        if (rotated && con) clampRectToImage();
     });
 
     const endDrag = (e) => {

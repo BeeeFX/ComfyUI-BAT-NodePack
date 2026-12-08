@@ -317,7 +317,8 @@ class BatCrop:
                 # the canvas edge and the out-of-frame area is zero-padded —
                 # useful for framing a subject that runs off the edge (e.g. a
                 # face leaving frame). Matches Bat_AnimatedCrop's behaviour.
-                "constrain_to_canvas": ("BOOLEAN", {"default": True}),
+                "constrain_to_canvas": ("BOOLEAN", {"default": True,
+                                         "tooltip": "On: the box stays on the image. A rotated box is slid back until all of it is on the image (the editor shows where it lands). Off: the box may run past the edge, and outside_fill fills that part."}),
                 # How to fill the area OUTSIDE the source image when the crop
                 # extends past the canvas edge (constrain off) or is rotated.
                 #   black   — solid black (0)
@@ -325,7 +326,8 @@ class BatCrop:
                 #   edge    — replicate the nearest border pixel (clamp)
                 #   reflect — mirror the image across the edge
                 "outside_fill": (["black", "gray", "edge", "reflect"],
-                                 {"default": "black"}),
+                                 {"default": "black",
+                                  "tooltip": "What fills the part of the box that is outside the image: black, gray (0.5), edge (repeat the border pixel) or reflect. Only used when constrain_to_canvas is off, or a rotated box is too big to fit."}),
             },
             "optional": {
                 "mask": ("MASK",),
