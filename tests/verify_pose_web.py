@@ -158,10 +158,14 @@ def test_migrations():
     check("…via POSE_FROM, to Bat_Pose, re-wiring inputs by name",
           'to: "Bat_Pose"' in mig_js and "mapInputs: poseInputs" in mig_js and "...POSE_FROM.map" in mig_js)
 
-    # The whole migrations file evaluates, and queues the three for ETC_Core.
+    # The whole migrations file evaluates, and its setup() queues the three for
+    # ETC_Core (registration waits for setup so installed node types can be
+    # skipped; no LiteGraph here, so none are).
     m = quickjs.Context()
-    m.eval("var console = {warn: function(){}, log: function(){}}; var window = {};")
+    m.eval("var console = {warn: function(){}, log: function(){}}; var window = {};"
+           "var __ext = null; var app = {registerExtension: function (e) { __ext = e; }};")
     m.eval(strip_modules(mig_js))
+    m.eval("__ext.setup();")
     queued = js("""window.ETC.pendingNodeMigrations.filter(function (x) { return x.to === "Bat_Pose"; })
                    .map(function (x) { return [x.from, x.mapWidgetValues(["enable", "enable", "enable", 640,
                         "yolox_l.onnx", "dw-ll_ucoco_384.onnx", "enable"])[7]]; })""", m)
