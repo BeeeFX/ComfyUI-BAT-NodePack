@@ -12,39 +12,130 @@ replaces an IMAGE with a description of an IMAGE. These pass the original
 value straight through, so you can insert one mid-graph to look at what is
 flowing without rebuilding the connection afterwards.
 
-The ``enabled`` toggle, and why it is the point
------------------------------------------------
-Both nodes are ``OUTPUT_NODE``s, because a debug readout is normally a
-dead end — nothing is wired to its output — and a node that is not an output
-node and has no consumer never executes at all.
+Nothing to show is not an error
+-------------------------------
+A readout is a debugging aid, so it must never be the thing that fails a
+queue. Every way of reaching it with no value prints a sentence instead:
 
-Being an output node is not free. Output nodes are unconditional execution
-roots: the executor adds every one of them to the run, so a branch that feeds
-only a readout can never be skipped. Leave eight of them in a production
-template — which is what a survey of nine studio workflows actually found —
-and eight branches are pinned into every queue whether you are looking at
-them or not.
+* **input not connected, or its source muted** — the frontend leaves the input
+  out of the prompt, so ``value`` never reaches ``show()`` (the ``_ABSENT``
+  default tells this apart from a real ``None``);
+* **the source produced ``None``** — printed as such;
+* **an empty list, string or batch** — named, not printed as ``[]``/blank.
 
-``OUTPUT_NODE`` is read off the *class* by ``execution.py``, so it cannot be
-switched per node instance. What *can* be switched per instance is whether the
-input is ever requested. The ``value`` input is declared ``lazy``, and
-``check_lazy_status`` asks for it only when ``enabled`` is true. Turn a readout
-off and its upstream branch is genuinely not evaluated — the node still runs,
-costs nothing, and reports that it is off.
+The frontend refines the first case (it can see whether the source node is
+muted, bypassed or a subgraph input) — see ``web/bat_show.js``.
 
-The trade: while disabled the passthrough output emits ``None``, because the
-value was never computed. That is harmless for the dead-end case these nodes
-are usually in, and is the reason the toggle defaults to *on*. Only switch it
-off on a readout whose output feeds nothing.
+There is no on/off switch (the old ``enabled`` toggle)
+------------------------------------------------------
+Both nodes are ``OUTPUT_NODE``s, because a debug readout is normally a dead
+end and a node that is not an output node and has no consumer never runs.
+Output nodes are unconditional execution roots, so a readout left in a
+template pins its upstream branch into every queue.
+
+Until December 2026 an ``enabled`` toggle switched that off: ``value`` is
+lazy, and ``check_lazy_status`` only asked for it while enabled. Artists did
+not understand the switch, and ComfyUI already has the right tool:
+**bypass the node (Ctrl+B)**. A bypassed readout is not in the prompt at all,
+so it pins nothing, and unlike the toggle it still passes the value through.
+
+Old workflows keep working:
+
+* saved graphs — ``web/bat_show.js`` rewrites the old widget value in
+  ``configure()``: a readout saved *off* loads **bypassed**, and the stale
+  ``enabled`` slot is dropped so the ``value`` link keeps its socket;
+* API-format prompts (Nuke Bridge, Templates, farm jobs) never pass through the
+  frontend and still post ``enabled``. ComfyUI drops inputs a node does not
+  declare, so the old value is read back from the hidden ``PROMPT``; a legacy
+  ``enabled: false`` still skips the upstream branch and outputs ``None``.
+  That is why ``value`` stays lazy.
 
 Inspired by ``ComfyUI-Easy-Use``'s ``easy showAnything`` and
 ``easy showTensorShape``, and by core's ``PreviewAny`` (itself from
 rgthree-comfy's ``display_any``); see CREDITS in README.md.
 """
 
-from .bat_types import ANY, describe
+from .bat_types import ANY, _describe_tensor, describe
 
-_DISABLED_TEXT = "(disabled — upstream branch not evaluated)"
+# Sentinel default for ``value``: an unwired input (or one whose source is
+# muted) is absent from the call, which must read differently from a source
+# that really produced ``None``.
+_ABSENT = object()
+
+#: Most characters sent to the browser per run. The panel shows the first
+#: 20 000 of them (web/bat_show.js); Copy copies everything that was sent.
+#: The cap keeps a multi-megabyte dict or string out of the websocket and the
+#: history, which hold every run's ``ui`` payload in memory.
+MAX_TEXT = 200_000
+
+_ABSENT_TEXT = (
+    "nothing to show: no value reached this node "
+    "(input not connected, or its source is muted)"
+)
+_LEGACY_OFF_TEXT = (
+    "off: this prompt still uses the old 'enabled' switch, so the upstream "
+    "branch was not evaluated. Bypass the node (Ctrl+B) instead."
+)
+
+
+def _cap(text):
+    """Trim ``text`` to ``MAX_TEXT`` characters, saying how much was cut."""
+    if len(text) <= MAX_TEXT:
+        return text
+    return f"{text[:MAX_TEXT]}\n… (+{len(text) - MAX_TEXT:,} characters not sent)"
+
+
+def _empty_text(value):
+    """A sentence for an empty value, or None when ``value`` has content."""
+    if value is None:
+        return "None: the source node produced no value"
+    if isinstance(value, str) and value == "":
+        return "(empty string)"
+    if isinstance(value, (list, tuple, dict)) and len(value) == 0:
+        return f"(empty {type(value).__name__})"
+    try:
+        import torch
+        if isinstance(value, torch.Tensor) and value.numel() == 0:
+            return f"(empty tensor, shape {list(value.shape)})"
+    except Exception:
+        pass
+    return None
+
+
+def _panel_text(value):
+    """``describe()``, except that tensors inside a dict are summarised.
+
+    ``describe()`` renders dicts as JSON with ``default=str``, so a LATENT
+    (``{"samples": tensor}``) came out as the tensor's full printout. It stays
+    that way for Any To String / Convert Any, whose string output other nodes
+    may rely on; the panel only needs the summary.
+    """
+    if isinstance(value, dict):
+        import json
+
+        def _default(o):
+            try:
+                import torch
+                if isinstance(o, torch.Tensor):
+                    return _describe_tensor(o)
+            except Exception:
+                pass
+            return str(o)
+
+        try:
+            return json.dumps(value, indent=2, ensure_ascii=False, default=_default)
+        except Exception:
+            pass
+    return describe(value)
+
+
+def _legacy_off(prompt, unique_id):
+    """True when an API-format prompt still carries the old ``enabled: false``."""
+    try:
+        node = (prompt or {}).get(str(unique_id)) or {}
+        return node.get("inputs", {}).get("enabled") is False
+    except Exception:
+        return False
 
 
 def _tensor_report(value, _depth=0):
@@ -117,17 +208,32 @@ class _ShowBase:
     OUTPUT_NODE = True
     CATEGORY = "BAT/Logic"
 
-    def check_lazy_status(self, enabled=True, **kwargs):
-        # The load-bearing line: returning [] means the executor never
-        # evaluates whatever is upstream of `value`.
-        #
+    def check_lazy_status(self, prompt=None, unique_id=None, **kwargs):
+        # Returning [] means the executor never evaluates whatever is upstream
+        # of `value` — only a legacy `enabled: false` prompt wants that now.
+        if _legacy_off(prompt, unique_id):
+            return []
         # Only request `value` when it is wired: an unwired optional input is
         # absent from kwargs (a wired-but-unevaluated one arrives as None), and
         # asking for an absent input makes the executor raise NodeInputError —
         # which failed every queue that had an unwired readout parked in it.
-        if enabled and "value" in kwargs and kwargs["value"] is None:
+        if "value" in kwargs and kwargs["value"] is None:
             return ["value"]
         return []
+
+    @staticmethod
+    def _ui(text, state):
+        # `state` tells web/bat_show.js which case this is, so it can replace
+        # the generic "no value" sentence with the specific reason it sees in
+        # the graph (muted / bypassed source, empty subgraph input).
+        return {"text": [_cap(text)], "bat_show_state": [state]}
+
+
+def _value_input(tooltip):
+    return (ANY, {"lazy": True, "tooltip": tooltip})
+
+
+_HIDDEN = {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"}
 
 
 class BatShowAny:
@@ -139,20 +245,14 @@ class BatShowAny:
     @classmethod
     def INPUT_TYPES(cls):
         return {
-            "required": {
-                "enabled": ("BOOLEAN", {
-                    "default": True,
-                    "label_on": "showing",
-                    "label_off": "off",
-                    "tooltip":
-                        "When off, the upstream branch is not evaluated at all "
-                        "and the output is None. Use it to park a readout in a "
-                        "template without paying for it every queue.",
-                }),
-            },
+            "required": {},
             "optional": {
-                "value": (ANY, {"lazy": True, "tooltip": "Anything."}),
+                "value": _value_input(
+                    "Anything. To stop the readout costing anything in a "
+                    "template, bypass the node (Ctrl+B): it then passes the "
+                    "value through without evaluating a branch only it uses."),
             },
+            "hidden": dict(_HIDDEN),
         }
 
     RETURN_TYPES = (ANY,)
@@ -160,16 +260,22 @@ class BatShowAny:
     FUNCTION = "show"
     DESCRIPTION = (
         "Show any value as text on the node and pass it through unchanged. "
-        "Switch it off to skip its upstream branch entirely."
+        "Bypass it (Ctrl+B) to park it in a template at no cost."
     )
 
     check_lazy_status = _ShowBase.check_lazy_status
 
-    def show(self, enabled=True, value=None):
-        if not enabled:
-            return {"ui": {"text": [_DISABLED_TEXT]}, "result": (None,)}
-        text = describe(value)
-        return {"ui": {"text": [text]}, "result": (value,)}
+    def show(self, value=_ABSENT, prompt=None, unique_id=None):
+        if _legacy_off(prompt, unique_id):
+            return {"ui": _ShowBase._ui(_LEGACY_OFF_TEXT, "off"), "result": (None,)}
+        if value is _ABSENT:
+            return {"ui": _ShowBase._ui(_ABSENT_TEXT, "absent"), "result": (None,)}
+        empty = _empty_text(value)
+        text = empty if empty is not None else _panel_text(value)
+        return {
+            "ui": _ShowBase._ui(text, "empty" if empty is not None else "value"),
+            "result": (value,),
+        }
 
 
 class BatShowTensorShape:
@@ -181,22 +287,13 @@ class BatShowTensorShape:
     @classmethod
     def INPUT_TYPES(cls):
         return {
-            "required": {
-                "enabled": ("BOOLEAN", {
-                    "default": True,
-                    "label_on": "showing",
-                    "label_off": "off",
-                    "tooltip":
-                        "When off, the upstream branch is not evaluated at all "
-                        "and the outputs are None/empty.",
-                }),
-            },
+            "required": {},
             "optional": {
-                "value": (ANY, {
-                    "lazy": True,
-                    "tooltip": "A tensor, or a list/dict containing tensors.",
-                }),
+                "value": _value_input(
+                    "A tensor, or a list/dict containing tensors. Bypass the "
+                    "node (Ctrl+B) to park it in a template at no cost."),
             },
+            "hidden": dict(_HIDDEN),
         }
 
     RETURN_TYPES = (ANY, "STRING")
@@ -209,8 +306,14 @@ class BatShowTensorShape:
 
     check_lazy_status = _ShowBase.check_lazy_status
 
-    def show(self, enabled=True, value=None):
-        if not enabled:
-            return {"ui": {"text": [_DISABLED_TEXT]}, "result": (None, "")}
-        text = _tensor_report(value)
-        return {"ui": {"text": [text]}, "result": (value, text)}
+    def show(self, value=_ABSENT, prompt=None, unique_id=None):
+        if _legacy_off(prompt, unique_id):
+            return {"ui": _ShowBase._ui(_LEGACY_OFF_TEXT, "off"), "result": (None, "")}
+        if value is _ABSENT:
+            return {"ui": _ShowBase._ui(_ABSENT_TEXT, "absent"), "result": (None, "")}
+        empty = _empty_text(value)
+        text = empty if empty is not None else _tensor_report(value)
+        return {
+            "ui": _ShowBase._ui(text, "empty" if empty is not None else "value"),
+            "result": (value, text),
+        }
