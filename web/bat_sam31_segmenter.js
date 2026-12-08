@@ -42,8 +42,8 @@ import {
     batTrack, registerCleanup, isNodeAlive, batNodeCacheKey, batCacheSet,
     batReplayLastExecution, batPreviewWillReplay,
 } from "./bat_lifecycle.js";
-import {
 import { namedInputLink } from "./bat_links.js";
+import {
     findPathSource, widgetNum, sourceFrameIndex, sourceBatchLength, fileFrameCount, loadImage,
 } from "./bat_clip_source.js";
 
