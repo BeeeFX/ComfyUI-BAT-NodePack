@@ -47,6 +47,24 @@ class _FlexibleOptional(dict):
         return (_ANY,)
 
 
+def _hw(t, is_mask):
+    """(H, W) of an IMAGE (N,H,W,C) or a MASK ((H,W) or (N,H,W))."""
+    if is_mask:
+        return (int(t.shape[0]), int(t.shape[1])) if t.ndim == 2 else (int(t.shape[-2]), int(t.shape[-1]))
+    return int(t.shape[1]), int(t.shape[2])
+
+
+def _warn_if_stretched(name, t, is_mask, H, W):
+    """Inputs are resized to the batch size, aspect included: say so when that
+    distorts one (more than 1 %), instead of stretching it silently."""
+    if t is None:
+        return
+    h, w = _hw(t, is_mask)
+    if h and w and abs((w / h) / (W / H) - 1.0) > 0.01:
+        logger.warning("%s is %dx%d but the batch is %dx%d: it is stretched to fit "
+                       "(the batch size comes from the first image connected).", name, w, h, W, H)
+
+
 def _resize_image(t, H, W):
     # t: [N, H, W, C]
     if t.shape[1] == H and t.shape[2] == W:
@@ -80,7 +98,8 @@ class VaceBatchTool:
         }
         return {
             "required": {
-                "num_frames": ("INT", {"default": 81, "min": 1, "max": 100000}),
+                "num_frames": ("INT", {"default": 81, "min": 0, "max": 100000,
+                                       "tooltip": "How many frames the batch has.\nSet it to 0 to match the plate: the batch then takes plate_image's length (or plate_mask's, if no plate_image is connected)."}),
                 "premultiply": ("BOOLEAN", {"default": True}),
                 "fill_color": ("INT", {"default": 127, "min": 0, "max": 255}),
             },
@@ -123,6 +142,13 @@ class VaceBatchTool:
             if i > 4096:
                 break
 
+        if num_frames == 0:
+            plate = plate_image if plate_image is not None else plate_mask
+            if plate is None:
+                raise ValueError("Bat_VaceBatchTool: num_frames 0 means the plate's length, "
+                                 "but no plate_image or plate_mask is connected.")
+            num_frames = 1 if plate.ndim == 2 else int(plate.shape[0])
+
         # Start/end frames as keyframes (applied last so they win on collision)
         # (start/end stay single frames — their first frame — as they always
         # were; only the image_N keyframes place a whole clip.)
@@ -147,6 +173,14 @@ class VaceBatchTool:
                     break
         if H is None:
             H, W = 512, 512
+
+        for name, t, is_mask in (("plate_image", plate_image, False), ("plate_mask", plate_mask, True),
+                                 ("start_image", start_image, False), ("start_mask", start_mask, True),
+                                 ("end_image", end_image, False), ("end_mask", end_mask, True)):
+            _warn_if_stretched(name, t, is_mask, H, W)
+        for key, t in kwargs.items():
+            if (key.startswith("image_") or key.startswith("mask_")) and key.split("_", 1)[1].isdigit():
+                _warn_if_stretched(key, t, key.startswith("mask_"), H, W)
 
         fc = float(fill_color) / 255.0
 

@@ -737,6 +737,37 @@ def test_vace():
     img, _ = vb.VaceBatchTool().build(81, False, 127, plate_image=plate)
     check("premultiply off is unchanged", torch.allclose(img, plate))
 
+    # num_frames 0 = the plate's length.
+    p33 = torch.rand(33, 8, 8, 3)
+    img, msk = vb.VaceBatchTool().build(0, False, 127, plate_image=p33)
+    check("num_frames 0 takes the plate's length", img.shape[0] == 33 and msk.shape[0] == 33)
+    img, _ = vb.VaceBatchTool().build(0, False, 127, plate_mask=torch.zeros(17, 8, 8))
+    check("...or the plate mask's when there's no plate image", img.shape[0] == 17)
+    img, _ = vb.VaceBatchTool().build(0, False, 127, plate_image=p33, end_image=torch.rand(1, 8, 8, 3))
+    check("...and end_image lands on the plate's last frame", img.shape[0] == 33)
+    try:
+        vb.VaceBatchTool().build(0, False, 127, image_1=clip, index_1=0)
+        ok = False
+    except ValueError as e:
+        ok = "plate's length" in str(e)
+    check("num_frames 0 with no plate is a clear error", ok)
+
+    # A different aspect is still stretched, but no longer silently.
+    import logging
+    seen = []
+    h = logging.Handler(); h.emit = lambda r: seen.append(r.getMessage())
+    vb.logger.addHandler(h)
+    try:
+        vb.VaceBatchTool().build(5, False, 127, plate_image=torch.rand(5, 8, 16, 3),
+                                 image_1=torch.rand(1, 8, 8, 3), index_1=2)
+        vb.VaceBatchTool().build(5, False, 127, plate_image=torch.rand(5, 8, 16, 3),
+                                 end_image=torch.rand(1, 4, 8, 3))
+    finally:
+        vb.logger.removeHandler(h)
+    check("a keyframe of another aspect is named in a warning",
+          any("image_1 is 8x8 but the batch is 16x8" in m for m in seen), seen)
+    check("same aspect at another size says nothing", not any("end_image" in m for m in seen), seen)
+
 
 def test_ref_aligner():
     print("\nref aligner preview sidecar")
