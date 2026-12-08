@@ -166,6 +166,27 @@ function tokenStart(tok, n) {
     return n > 0 ? Math.max(0, n + raw) : raw;
 }
 
+/**
+ * The hold_length stretch, mirroring _apply_hold() in bat_framehold.py:
+ * 0 = the selection as it is, -1 = the input's length, N = exactly N; longer
+ * holds the last picked frame, shorter cuts. Empty selection = whole batch.
+ */
+function applyHold(list, hold, n) {
+    hold = Number(hold) | 0;
+    if (hold === 0) return list;
+    const base = list.length ? list : Array.from({ length: Math.max(0, n) }, (_, i) => i);
+    const length = hold < 0 ? n : hold;
+    if (!base.length || length <= 0) return base;
+    if (length <= base.length) return base.slice(0, length);
+    const out = base.slice();
+    while (out.length < length) out.push(base[base.length - 1]);
+    return out;
+}
+
+function holdValue(node) {
+    return node.widgets?.find((w) => w.name === "hold_length")?.value ?? 0;
+}
+
 function fmtDuration(frames, fps) {
     if (!fps || !Number.isFinite(fps)) return "—";
     const s = frames / fps;
@@ -397,15 +418,20 @@ function refreshSelection(node) {
     const st = node._batFH;
     const w = specWidget(node);
     const spec = w ? String(w.value ?? "") : "";
-    if (st.parsedFor === `${st.frames}\u0000${spec}`) return;
+    const hold = holdValue(node);
+    const key = `${st.frames}\u0000${spec}\u0000${hold}`;
+    if (st.parsedFor === key) return;
 
     const { list, error } = parseFrameSpec(spec, st.frames);
+    // Only a non-empty selection is highlighted; the hold changes what the
+    // node emits (the output track and the "out N frames" count).
+    const out = error ? list : applyHold(list, hold, st.frames);
     st.spec = spec;
-    st.sel = list;
-    st.selSet = new Set(list);
+    st.sel = out;
+    st.selSet = new Set(list.length ? list : out);
     st.specError = error;
-    st.passthrough = !error && list.length === 0;
-    st.parsedFor = `${st.frames}\u0000${spec}`;
+    st.passthrough = !error && out.length === 0;
+    st.parsedFor = key;
 }
 
 /** How many frames the node will actually emit for the current spec. */
@@ -883,8 +909,8 @@ function install(node) {
     // covers everything that writes the value without going through it —
     // undo/redo, a workflow load, another extension. A string compare every
     // 250 ms is nothing next to being wrong about what is selected.
-    const w = specWidget(node);
-    if (w) {
+    for (const w of [specWidget(node), node.widgets?.find((x) => x.name === "hold_length")]) {
+        if (!w) continue;
         const orig = w.callback;
         w.callback = function (v) {
             try { orig?.apply(this, arguments); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
@@ -895,7 +921,7 @@ function install(node) {
     }
     track.interval(setInterval(() => {
         if (!isNodeAlive(node)) return;
-        const cur = specWidget(node)?.value;
+        const cur = `${specWidget(node)?.value}\u0000${holdValue(node)}`;
         if (cur !== st.lastSpec) { st.lastSpec = cur; st.parsedFor = null; render(node); }
     }, 250));
 

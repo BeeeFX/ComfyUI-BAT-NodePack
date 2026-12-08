@@ -183,6 +183,30 @@ def test_blend_and_scale(gs, gm):
             check(label, True)
 
 
+def test_snap(gs, gm):
+    """snap_to rounds tile sizes up to a multiple so a VAE crop can't shift them."""
+    print("\nsnap_to")
+    import torch
+    split, merge = gs.VideoGridSplit(), gm.BatGridMerge()
+    img = torch.rand(2, 1080, 1920, 3)
+    for snap in ("8", "16", "64"):
+        tiles = split.split_video(img, 5, 3, 0.1, 0, -1, snap_to=snap)[0]
+        sizes = {(int(t.shape[1]), int(t.shape[2])) for t in tiles}
+        check(f"snap {snap}: every tile is a multiple of {snap}",
+              all(h % int(snap) == 0 and w % int(snap) == 0 for h, w in sizes), sizes)
+        out = merge.merge(tiles, [5], [3], [0.1], [0], [-1], [0], [0], reference=[img], snap_to=[snap])[0]
+        check(f"snap {snap}: split -> merge reassembles the input",
+              float((out - img).abs().max()) < 1e-6, float((out - img).abs().max()))
+    off = split.split_video(img, 5, 3, 0.1, 0, -1)[0]
+    off2 = split.split_video(img, 5, 3, 0.1, 0, -1, snap_to="off")[0]
+    check("snap off = the old tiles (397x423 here, odd sizes)",
+          [tuple(t.shape) for t in off] == [tuple(t.shape) for t in off2]
+          and (int(off[0].shape[1]), int(off[0].shape[2])) == (397, 423), (off[0].shape,))
+    small = torch.rand(1, 40, 40, 3)
+    t = split.split_video(small, 1, 1, 0.0, 0, -1, snap_to="64")[0][0]
+    check("a frame smaller than the snap keeps its own size", tuple(t.shape[1:3]) == (40, 40), t.shape)
+
+
 def main():
     try:
         import torch  # noqa: F401
@@ -193,6 +217,7 @@ def main():
     test_split_unchanged(gs)
     test_round_trip(gs, gm)
     test_blend_and_scale(gs, gm)
+    test_snap(gs, gm)
     print()
     if _failures:
         print(f"{len(_failures)} FAILED:")
