@@ -297,7 +297,9 @@ def _js_context():
     ctx.eval(strip_modules(open(os.path.join(PACK, "web", "bat_easing.js"),
                                 encoding="utf-8").read()))
     grade_js = open(os.path.join(PACK, "web", "bat_grade.js"), encoding="utf-8").read()
-    for fn in ("gradeCoefficients", "savedBeforeLiftMode", "restoreLegacyLiftMode"):
+    ctx.eval(re.search(r"const CH_KEYS = .*?;\nconst CH_IDENTITY = \{.*?\};", grade_js, re.S).group(0))
+    for fn in ("gradeCoefficients", "savedBeforeLiftMode", "restoreLegacyLiftMode",
+               "parseChannelGrade", "channelCoefficients", "serialiseChannelGrade"):
         ctx.eval(_js_function(grade_js, fn))
     anim_js = open(os.path.join(PACK, "web", "bat_animated_grade.js"), encoding="utf-8").read()
     ctx.eval(re.search(r"const DEFAULT_GRADE = \{.*?\};", anim_js, re.S).group(0))
@@ -317,9 +319,12 @@ def test_lift_mode(bg, bag):
     check("legacy keeps the old (0.2, 1.1, 2.0)",
           max(abs(a - b) for a, b in zip(legacy, (0.2, 1.1, 2.0))) < 1e-6, str(legacy))
     opts = bg.BatGrade.INPUT_TYPES()["optional"]
-    check("Grade: lift_mode is the LAST optional input, default nuke, advanced",
-          list(opts)[-1] == "lift_mode" and opts["lift_mode"][1].get("default") == "nuke"
-          and opts["lift_mode"][1].get("advanced") is True)
+    # Positional restore: lift_mode, then channel_grade, last. A workflow
+    # saved before either keeps its slots; one saved with lift_mode but before
+    # channel_grade gets "" (= no channel trims) there.
+    check("Grade: lift_mode then channel_grade are the LAST optional inputs, lift_mode default nuke, advanced",
+          list(opts)[-2:] == ["lift_mode", "channel_grade"] and opts["lift_mode"][1].get("default") == "nuke"
+          and opts["lift_mode"][1].get("advanced") is True and opts["channel_grade"][1].get("default") == "")
     aopts = bag.BatAnimatedGrade.INPUT_TYPES()["optional"]
     check("Animated Grade: same widget, appended last", list(aopts)[-1] == "lift_mode")
     check("Animated Grade IS_CHANGED accepts lift_mode (a TypeError = re-run forever)",
@@ -347,6 +352,35 @@ def test_lift_mode(bg, bag):
             for x_, y_ in zip((0.0, 0.37, 1.0), py):
                 worst = max(worst, abs(x_ * js["a"] + js["b"] - y_))
     check("JS gradeCoefficients == Python _apply_grade (both modes)", worst < 1e-5, f"{worst:.2e}")
+
+    # Per-channel trims + saturation: the JS per-pixel maths (coefficients from
+    # channelCoefficients, then gamma per channel, then saturation) against the
+    # Python render, on a ramp of colours, both lift modes.
+    cg = {"r": {"lift": 0.03, "gain": 1.15, "gamma": 0.85, "offset": -0.02},
+          "b": {"gain": 0.8, "gamma": 1.3}, "saturation": 1.4}
+    pix = torch.tensor([[[[0.1, 0.5, 0.9], [0.7, 0.2, 0.4], [0.0, 1.0, 0.3], [0.95, 0.95, 0.05]]]])
+    worst = 0.0
+    for mode in ("nuke", "legacy"):
+        bp, wp, lift, gain, mult, off, gam = 0.02, 0.95, 0.01, 1.1, 1.05, 0.02, 1.2
+        py = bg._apply_grade(pix, None, bp, wp, lift, gain, mult, off, gam, False, False,
+                             lift_mode=mode, channel_grade=json.dumps(cg))[0, 0].tolist()
+        cc = json.loads(ctx.eval(f"JSON.stringify(channelCoefficients({bp}, {wp}, {lift}, {gain}, {mult}, {off}, {gam}, "
+                                 f"'{mode}', parseChannelGrade({json.dumps(json.dumps(cg))})))"))
+        for (r0, g0, b0), want in zip(pix[0, 0].tolist(), py):
+            c = [x * cc["A"][i] + cc["B"][i] for i, x in enumerate((r0, g0, b0))]
+            c = [v ** cc["invG"][i] if v > 0 else v for i, v in enumerate(c)]
+            l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            c = [l + (v - l) * cc["sat"] for v in c]
+            worst = max(worst, max(abs(a - b) for a, b in zip(c, want)))
+    check("per-channel trims + saturation: JS == Python (both modes)", worst < 1e-5, f"{worst:.2e}")
+    ident = bg._apply_grade(pix, None, 0.02, 0.95, 0.01, 1.1, 1.05, 0.02, 1.2, False, False)
+    check("no channel_grade (or '') is bit-identical to the master-only grade",
+          torch.equal(ident, bg._apply_grade(pix, None, 0.02, 0.95, 0.01, 1.1, 1.05, 0.02, 1.2, False, False,
+                                             channel_grade="")))
+    check("JS serialises an untouched panel as '' (old look kept on save)",
+          ctx.eval("serialiseChannelGrade(parseChannelGrade(''))") == "")
+    check("JS round-trips only the changed values",
+          json.loads(ctx.eval(f"serialiseChannelGrade(parseChannelGrade({json.dumps(json.dumps(cg))}))")) == cg)
 
     # Legacy inference on load. Realistic saved arrays: Grade serialises its
     # ten values, then (new) lift_mode, then the DOM widget's trailing "".

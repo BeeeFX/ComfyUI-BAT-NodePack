@@ -29,6 +29,8 @@ The actual graded output is computed here on the next run.
 """
 
 import base64
+import json
+import logging
 from io import BytesIO
 
 import numpy as np
@@ -38,6 +40,8 @@ from PIL import Image
 from .bat_crop import _broadcast_mask_to_n, _mask_batch
 from .bat_hdr_preview import hdr_tile
 from .bat_ui_ref import stash_ui
+
+logger = logging.getLogger(__name__)
 
 # `lift_mode` values. "nuke" first: it is the default for new nodes.
 LIFT_MODES = ["nuke", "legacy"]
@@ -77,6 +81,46 @@ def _b64_png_l(arr_hw: np.ndarray, max_dim: int = 384) -> str:
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
+CHANNEL_KEYS = ("lift", "gain", "gamma", "offset")
+_CH_IDENTITY = {"lift": 0.0, "gain": 1.0, "gamma": 1.0, "offset": 0.0}
+_LUMA709 = (0.2126, 0.7152, 0.0722)
+
+
+def parse_channel_grade(raw):
+    """The channel_grade JSON -> ({"r"|"g"|"b": {lift, gain, gamma, offset}}, saturation).
+
+    Per-channel values TRIM the master sliders: lift and offset add, gain and
+    gamma multiply. Missing, empty or malformed -> identity, so a workflow
+    saved before this widget existed grades exactly as it did.
+    """
+    chans = {c: dict(_CH_IDENTITY) for c in "rgb"}
+    sat = 1.0
+    if not raw:
+        return chans, sat
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except (TypeError, ValueError):
+        logger.warning("[Bat_Grade] channel_grade is not valid JSON; ignoring it")
+        return chans, sat
+    for c in "rgb":
+        for k in CHANNEL_KEYS:
+            try:
+                v = float((data.get(c) or {}).get(k, _CH_IDENTITY[k]))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if v == v:          # not NaN
+                chans[c][k] = v
+    try:
+        sat = float(data.get("saturation", 1.0))
+    except (TypeError, ValueError):
+        sat = 1.0
+    return chans, sat
+
+
+def channel_grade_is_identity(chans, sat):
+    return sat == 1.0 and all(chans[c][k] == _CH_IDENTITY[k] for c in "rgb" for k in CHANNEL_KEYS)
+
+
 def _apply_grade(
     image: torch.Tensor,      # (N, H, W, 3) float in [0,1]
     mask: torch.Tensor,       # (N, H, W)    float in [0,1], or None
@@ -90,21 +134,28 @@ def _apply_grade(
     clamp_white: bool,
     clamp_black: bool,
     lift_mode: str = "nuke",
+    channel_grade=None,
 ) -> torch.Tensor:
     """Apply Nuke's Grade formula. See module docstring for the math.
 
     `lift_mode` "legacy" is the pre-Nuke-parity formula (lift scaled by
-    multiply); anything else is Nuke's."""
+    multiply); anything else is Nuke's. `channel_grade` (see
+    parse_channel_grade) trims the master per R/G/B and adds a saturation."""
     img = image.to(torch.float32)
     wp_minus_bp = max(whitepoint - blackpoint, 1e-6)
     g = max(gamma, 1e-6)
+    chans, sat = parse_channel_grade(channel_grade)
+    per_channel = not channel_grade_is_identity(chans, sat)
 
     # Pass-through params (the node defaults) are an exact identity; skip the
     # full-batch arithmetic entirely.
     if (blackpoint == 0.0 and whitepoint == 1.0 and lift == 0.0 and gain == 1.0
             and multiply == 1.0 and offset == 0.0 and g == 1.0
-            and not clamp_white and not clamp_black):
+            and not clamp_white and not clamp_black and not per_channel):
         return img
+    if per_channel:
+        return _apply_grade_rgb(img, mask, blackpoint, whitepoint, lift, gain, multiply,
+                                offset, gamma, clamp_white, clamp_black, lift_mode, chans, sat)
 
     # The levels stage is affine in `in`, so it is ONE multiply-add, in * A + B,
     # and everything after it runs in place. The step-by-step version kept
@@ -158,6 +209,53 @@ def _apply_grade(
     return out
 
 
+def _apply_grade_rgb(img, mask, blackpoint, whitepoint, lift, gain, multiply, offset,
+                     gamma, clamp_white, clamp_black, lift_mode, chans, sat):
+    """_apply_grade with per-channel lift / gain / gamma / offset and a saturation.
+
+    Same stages and order as the master-only path (levels, gamma with
+    negatives passed through linear, saturation, clamps, mask), each with a
+    per-channel value: lift/offset = master + channel, gain/gamma = master x
+    channel. Kept separate so the master-only path stays bit-identical."""
+    wp_minus_bp = max(whitepoint - blackpoint, 1e-6)
+    a_l, b_l, g_l = [], [], []
+    for c in "rgb":
+        ch = chans[c]
+        lift_c, gain_c = lift + ch["lift"], gain * ch["gain"]
+        off_c, gam_c = offset + ch["offset"], max(gamma * ch["gamma"], 1e-6)
+        a = (gain_c - lift_c) / wp_minus_bp * multiply
+        b = ((lift_c - blackpoint * (gain_c - lift_c) / wp_minus_bp) * multiply + off_c
+             if lift_mode == "legacy" else off_c + lift_c - a * blackpoint)
+        a_l.append(a); b_l.append(b); g_l.append(1.0 / gam_c)
+    dev = img.device
+    A = torch.tensor(a_l, dtype=torch.float32, device=dev)
+    B = torch.tensor(b_l, dtype=torch.float32, device=dev)
+    inv_g = torch.tensor(g_l, dtype=torch.float32, device=dev)
+    out = img[..., :3] * A
+    out.add_(B)
+    if any(v != 1.0 for v in g_l):
+        neg = out < 0
+        powed = out.clamp(min=0.0).pow(inv_g)
+        out = powed if clamp_black else torch.where(neg, out, powed)
+    if sat != 1.0:
+        luma = (out * torch.tensor(_LUMA709, dtype=torch.float32, device=dev)).sum(-1, keepdim=True)
+        out.sub_(luma).mul_(float(sat)).add_(luma)
+    if clamp_white:
+        out.clamp_(max=1.0)
+    if clamp_black:
+        out.clamp_(min=0.0)
+    if mask is not None:
+        n = img.shape[0]
+        if mask.shape[0] not in (1, n):
+            mask = _broadcast_mask_to_n(mask, n)
+        m = mask.to(torch.float32).unsqueeze(-1).clamp(0, 1)
+        if m.shape[1:3] != img.shape[1:3]:
+            m = torch.nn.functional.interpolate(m.permute(0, 3, 1, 2), size=img.shape[1:3],
+                                                mode="bilinear", align_corners=False).permute(0, 2, 3, 1)
+        out.sub_(img[..., :3]).mul_(m).add_(img[..., :3])
+    return out
+
+
 class BatGrade:
     """Nuke-style grade with a live canvas preview."""
 
@@ -189,6 +287,10 @@ class BatGrade:
                 # so saved widgets_values keep their slots; web/bat_grade.js sets
                 # "legacy" on load for workflows saved before it existed.
                 "lift_mode": (LIFT_MODES, {"default": "nuke", "advanced": True}),
+                # Per-channel R/G/B trims + saturation, edited with the channel
+                # switch in the preview (web/bat_grade.js), stored as JSON.
+                # Appended last; "" = none, so old workflows grade as before.
+                "channel_grade": ("STRING", {"default": "", "multiline": False}),
             },
         }
 
@@ -204,7 +306,7 @@ class BatGrade:
 
     def grade(self, image, blackpoint, whitepoint, lift, gain, multiply,
               offset, gamma, clamp_white, clamp_black, preview_frame=0, mask=None,
-              lift_mode="nuke"):
+              lift_mode="nuke", channel_grade=""):
         mask = _mask_batch(mask)
         out = _apply_grade(
             image=image,
@@ -219,6 +321,7 @@ class BatGrade:
             clamp_white=bool(clamp_white),
             clamp_black=bool(clamp_black),
             lift_mode=str(lift_mode),
+            channel_grade=channel_grade,
         )
 
         # Push a preview thumbnail of the SELECTED frame to the JS
