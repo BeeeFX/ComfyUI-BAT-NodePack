@@ -705,6 +705,7 @@ python tests/verify_hdr_tonal_gpu.py        # 🦇 HDR Tonal Composite on the GP
 python tests/verify_video_combine_sequences.py   # #### prefixes, start_frame, EXR fps
 python tests/verify_crop_grade.py
 python tests/verify_animated_crop.py
+python tests/verify_crop_wysiwyg.py        # rotated crops: editor box == render, no Uncrop seam
 python tests/verify_roto.py
 python tests/verify_channels_and_masks.py   # the IMAGE / MASK shapes other packs emit
 python tests/verify_grid_merge.py
