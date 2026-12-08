@@ -615,6 +615,23 @@ function _vcLoadPreview(node) {
     } catch (_) { return null; }
 }
 
+/** "comp.%04d.exr" -> "comp.####.exr": how artists write a sequence. */
+export function printfToHashes(name) {
+    return String(name || "").replace(/%0?(\d*)d/, (_m, d) => "#".repeat(Number(d) || 1));
+}
+
+/**
+ * The player's frame readout. A sequence that knows its first number shows
+ * the file's own frame and range ("frame 1003 (1001–1006)"); anything else
+ * counts from 1 as before ("frame 3 / 6").
+ */
+export function frameCounterText(f, total, firstFrame) {
+    if (Number.isFinite(firstFrame) && total) {
+        return `frame ${firstFrame + f} (${firstFrame}–${firstFrame + total - 1})`;
+    }
+    return `frame ${f + 1} / ${total || "?"}`;
+}
+
 // A sequence preview is one of these: the payload says so, or (for an entry
 // restored from an older localStorage write, which has no is_sequence flag)
 // the filename still carries its printf token.
@@ -990,7 +1007,7 @@ function buildPlayer(node) {
         // Time readout also rides _displayedTime so the centiseconds
         // match the frame the user is looking at — otherwise mid-frame
         // currentTime values produced 0.04s of "off" on the readout.
-        timeLabel.textContent = `${fmtTime(_displayedTime())} · frame ${f + 1} / ${total}`;
+        timeLabel.textContent = `${fmtTime(_displayedTime())} · ${frameCounterText(f, state.frameCount, state.firstFrame)}`;
     };
 
     // ── controls wiring ──────────────────────────────────────────────
@@ -1604,6 +1621,9 @@ function buildPlayer(node) {
         state.frameCount = preview.frame_count || 0;
         state.hasAudio = false;
         state.isSequence = _vcIsSequence(preview);
+        // A sequence's own first number (1001...); previews saved before the
+        // payload carried it fall back to counting from 1.
+        state.firstFrame = (state.isSequence && Number.isFinite(preview.first_frame)) ? preview.first_frame : null;
         state.thumbPendingTime = null;
         state.thumbSeeking = false;
         muteBtn.style.display = volSlider.style.display = "none";
@@ -1650,7 +1670,7 @@ function buildPlayer(node) {
         // A sequence's filename is a printf pattern, which reads as nothing on
         // its own — show the directory it lives in as well.
         const label = state.isSequence
-            ? `${preview.subfolder || ""}/${preview.filename}`
+            ? `${preview.subfolder || ""}/${printfToHashes(preview.filename)}`
             : preview.filename;
         statusRow.textContent = `${label}  ·  ${preview.format || ""}  ${playableNote}`;
 

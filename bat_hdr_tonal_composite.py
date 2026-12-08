@@ -813,6 +813,16 @@ def _sanitise_hdr(chunk: torch.Tensor) -> torch.Tensor:
                             neginf=0.0).clamp_(min=0.0, max=1e4)
 
 
+def _compute_device() -> torch.device:
+    """ComfyUI's compute device (the GPU when there is one, the CPU under
+    --cpu). Asked of ComfyUI rather than of torch so --cpu is honoured."""
+    try:
+        import comfy.model_management as mm
+        return torch.device(mm.get_torch_device())
+    except Exception:
+        return torch.device("cpu")
+
+
 def _composite_chunk(plate: torch.Tensor, hdr: torch.Tensor, k: float,
                      p: dict) -> torch.Tensor:
     """One chunk of frames -> merged scene-linear RGB.
@@ -1365,6 +1375,23 @@ class BatHDRTonalComposite:
 
     def _run_many(self, plate, hdrs, p, auto_match_mids, match_scope, primaries,
                   wants):
+        """See _run_many_on: this tries ComfyUI's compute device (the GPU when
+        there is one) and finishes the whole run on the CPU if that runs out of
+        memory. Outputs stay on the inputs' device either way."""
+        dev = _compute_device()
+        if dev.type != "cpu":
+            try:
+                return self._run_many_on(dev, plate, hdrs, p, auto_match_mids,
+                                         match_scope, primaries, wants)
+            except torch.cuda.OutOfMemoryError:
+                logger.warning("Bat_HDRTonalComposite: out of GPU memory; "
+                               "running on the CPU instead.")
+                torch.cuda.empty_cache()
+        return self._run_many_on(torch.device("cpu"), plate, hdrs, p, auto_match_mids,
+                                 match_scope, primaries, wants)
+
+    def _run_many_on(self, dev, plate, hdrs, p, auto_match_mids, match_scope,
+                     primaries, wants):
         """One plate + several HDR reconstructions -> [(image_out, linear_out, k)].
 
         Split out of `composite` so several hdr_ai inputs share one set of
@@ -1386,11 +1413,11 @@ class BatHDRTonalComposite:
             num, den = 0.0, [0.0] * len(hdrs)
             for s in range(0, b, per_chunk):
                 _interrupt.check()
-                pl = _to_linear(plate[s:s + per_chunk].float(), mode)
+                pl = _to_linear(plate[s:s + per_chunk].to(dev).float(), mode)
                 m = _mid_mask(_key_luma(pl, mode), lo, hi)
                 num += float((_luminance(pl) * m).sum())
                 for v, hdr in enumerate(hdrs):
-                    hd = _sanitise_hdr(hdr[s:s + per_chunk])
+                    hd = _sanitise_hdr(hdr[s:s + per_chunk].to(dev))
                     den[v] += float((_luminance(hd) * m).sum())
             k_batch = [self._ratio(num, d) for d in den]
 
@@ -1407,19 +1434,21 @@ class BatHDRTonalComposite:
                 for want_display, want_linear in wants]
         # Resolved once, outside the chunk loop — an OCIO config lookup per
         # chunk would be absurd, and the cache makes it once per process anyway.
-        pm = _primaries_matrix(primaries, plate.device, torch.float32)
+        pm = _primaries_matrix(primaries, dev, torch.float32)
         for s in range(0, b, per_chunk):
             # Once per chunk. At one frame per chunk on a 2K clip this is a
             # flag read per frame — free, and it is what makes Cancel work.
             _interrupt.check()
             e = min(s + per_chunk, b)
-            t = _plate_terms(plate[s:e].float(), p)
+            # The maths runs on `dev`; each chunk's results are copied back
+            # into the outputs, which live on the inputs' device.
+            t = _plate_terms(plate[s:e].to(dev).float(), p)
             if auto_match_mids and match_scope != "whole_batch":
                 m = _mid_mask(t["y_key"], lo, hi)
                 num = float((t["y_src"] * m).sum())
 
             for v, hdr in enumerate(hdrs):
-                hd = _sanitise_hdr(hdr[s:e])
+                hd = _sanitise_hdr(hdr[s:e].to(dev))
                 if not auto_match_mids:
                     k = 1.0
                 elif match_scope == "whole_batch":
@@ -1433,17 +1462,17 @@ class BatHDRTonalComposite:
                 # image_out first: it must stay in the plate's primaries, so it
                 # is derived before any gamut conversion.
                 if want_display:
-                    out[s:e] = _display(merged, p)
+                    out[s:e] = _display(merged, p).to(out.device)
                 # linear_out is the merge itself: no exposure, no tonemap, no
                 # clamp at the top. preview_exposure is a look control on the
                 # preview and has no business baking itself into a linear
                 # deliverable.
                 if want_linear:
                     if pm is None:
-                        lin[s:e] = merged
+                        lin[s:e] = merged.to(lin.device)
                     else:
                         # (B,H,W,3) @ Mt -> row vectors through the matrix.
-                        lin[s:e] = torch.matmul(merged, pm.transpose(0, 1))
+                        lin[s:e] = torch.matmul(merged, pm.transpose(0, 1)).to(lin.device)
         return [(out, lin, k) for (out, lin), k in zip(outs, k_batch)]
 
     # ------------------------------------------------------------------

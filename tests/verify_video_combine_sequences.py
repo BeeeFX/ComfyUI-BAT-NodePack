@@ -109,6 +109,7 @@ def main():
         ui = r["ui"]["gifs"][0]
         check("the preview addresses the pattern in sh010",
               (ui["filename"], ui["subfolder"], ui["is_sequence"]) == ("comp.%04d.exr", "sh010", True), str(ui))
+        check("...and carries the first frame's number for the player", ui.get("first_frame") == 1001, str(ui))
         node.combine(images, 23.976, "sh010/ntsc.####", "image/exr-sequence", True)
         check("23.976 is written as 24000/1001",
               tuple(fps_of(os.path.join(out, "sh010", "ntsc.1001.exr"))) == (24000, 1001))
@@ -154,6 +155,26 @@ def main():
         node.combine(images, 24.0, "BatVideo", "image/exr-sequence", True, start_frame=1001)
         dirs = sorted(d for d in os.listdir(out) if d.startswith("BatVideo_"))
         check("...and a wired start_frame numbers them from it", sorted(os.listdir(os.path.join(out, dirs[-1])))[0] == "01001.exr")
+
+        print("\nplayer readout (web/bat_video_combine.js)")
+        try:
+            import quickjs
+        except ImportError:
+            print("  skip  (pip install quickjs)")
+        else:
+            import re
+            js = open(os.path.join(PACK, "web", "bat_video_combine.js"), encoding="utf-8").read()
+            ctx = quickjs.Context()
+            for fn in ("printfToHashes", "frameCounterText"):
+                body = re.search(r"export function %s\(.*?\n\}\n" % fn, js, re.S).group(0)
+                ctx.eval(body.replace("export function", "function"))
+            check("caption: comp.%04d.exr reads comp.####.exr",
+                  ctx.eval("printfToHashes('comp.%04d.exr')") == "comp.####.exr"
+                  and ctx.eval("printfToHashes('%05d.png')") == "#####.png")
+            check("a sequence from 1001 reads 'frame 1003 (1001–1006)' on its 3rd frame",
+                  ctx.eval("frameCounterText(2, 6, 1001)") == "frame 1003 (1001\u20131006)")
+            check("no first number (a movie, an old preview): 'frame 3 / 6' as before",
+                  ctx.eval("frameCounterText(2, 6, null)") == "frame 3 / 6")
 
         print("\na failed render cleans up only its own frames")
         keep = [os.path.join(out, "sh010", f"comp.{n}.exr") for n in (1001, 1002, 1003)]
