@@ -48,7 +48,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, setBatWidgetHidden } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import {
     batTrack, isNodeAlive, batNodeCacheKey, batCacheSet, batReplayLastExecution,
@@ -99,6 +99,49 @@ const TRUTH_DEBOUNCE_MS = 80;
  * saved with.
  */
 export const RINGING_OPTIONS = ["off", "negative", "local"];
+
+/*
+ * The sizing widgets appended after `ringing` (never_upscale, pixel_aspect,
+ * box_*) get the same repair: a save from before them can hand the first one
+ * the stray viewer value. Anything of the wrong type, or missing from a named
+ * save, goes back to the default, which is the old behaviour.
+ */
+export const SIZING_DEFAULTS = {
+    never_upscale: false, pixel_aspect: 1.0, box_width: 1920, box_height: 1080, box_fit: "fit",
+};
+export const BOX_FITS = ["fit", "fill", "pad"];
+
+export function repairLegacySizing(node, info) {
+    const named = info?.widgets_values_named;
+    let fixed = false;
+    for (const [name, dflt] of Object.entries(SIZING_DEFAULTS)) {
+        const w = node?.widgets?.find((x) => x.name === name);
+        if (!w) continue;
+        const predates = !!named && typeof named === "object"
+            && !Object.prototype.hasOwnProperty.call(named, name);
+        const ok = name === "box_fit" ? BOX_FITS.includes(w.value) : typeof w.value === typeof dflt;
+        if (!predates && ok) continue;
+        w.value = dflt;
+        fixed = true;
+    }
+    return fixed;
+}
+
+// Which widgets each mode reads; the others are hidden (still saved).
+const MODE_WIDGETS = {
+    scale: ["factor"],
+    target: ["long_edge", "short_edge", "width", "height"],
+    megapixels: ["megapixels"],
+    box_width: ["box"], box_height: ["box"], box_fit: ["box"],
+};
+
+export function syncModeWidgets(node) {
+    const mode = node?.widgets?.find((w) => w.name === "mode")?.value;
+    for (const [name, modes] of Object.entries(MODE_WIDGETS)) {
+        const w = node.widgets?.find((x) => x.name === name);
+        if (w) setBatWidgetHidden(node, w, !modes.includes(mode));
+    }
+}
 
 export function repairLegacyRinging(node, info) {
     const w = node?.widgets?.find((x) => x.name === "ringing");
@@ -151,16 +194,35 @@ export function planSize(h, w, p) {
         return { h: snapTo(h, mult), w: snapTo(w, mult) };
     }
 
+    // Anamorphic: every mode sizes the desqueezed frame (see plan_size).
+    const pa = Number(p.pixel_aspect) > 0 ? Number(p.pixel_aspect) : 1;
+    const we = w * pa;
     let s;
-    if (p.mode === "long_edge")       s = Number(p.target) / Math.max(h, w);
-    else if (p.mode === "short_edge") s = Number(p.target) / Math.min(h, w);
-    else if (p.mode === "width")      s = Number(p.target) / w;
+    if (p.mode === "long_edge")       s = Number(p.target) / Math.max(h, we);
+    else if (p.mode === "short_edge") s = Number(p.target) / Math.min(h, we);
+    else if (p.mode === "width")      s = Number(p.target) / we;
     else if (p.mode === "height")     s = Number(p.target) / h;
-    else if (p.mode === "megapixels") s = Math.sqrt(Math.max(Number(p.megapixels), 1e-6) * 1e6 / (w * h));
+    else if (p.mode === "megapixels") s = Math.sqrt(Math.max(Number(p.megapixels), 1e-6) * 1e6 / (we * h));
+    else if (p.mode === "box") {
+        const sx = Math.max(1, Math.floor(p.box_width ?? 1920)) / we;
+        const sy = Math.max(1, Math.floor(p.box_height ?? 1080)) / h;
+        s = p.box_fit === "fill" ? Math.max(sx, sy) : Math.min(sx, sy);
+    }
     else                              s = Number(p.scale);
 
+    if (p.never_upscale) s = Math.min(s, 1);
     s = Math.max(s, 1e-6);
-    return { h: snapTo(roundHalfUp(h * s), mult), w: snapTo(roundHalfUp(w * s), mult) };
+    return { h: snapTo(roundHalfUp(h * s), mult), w: snapTo(roundHalfUp(we * s), mult) };
+}
+
+/** The frame actually output: the box for `box` fill / pad (box_canvas()). */
+export function boxCanvas(planned, p) {
+    if (p.mode === "box" && (p.box_fit === "fill" || p.box_fit === "pad")) {
+        const mult = Math.max(1, Math.floor(p.multiple_of || 1));
+        return { h: snapTo(Math.max(1, Math.floor(p.box_height)), mult),
+                 w: snapTo(Math.max(1, Math.floor(p.box_width)), mult) };
+    }
+    return planned;
 }
 
 
@@ -425,6 +487,11 @@ function buildViewer(node) {
             multiple_of: Number(val("multiple_of", 1)),
             ref_h: state.refH || null,
             ref_w: state.refW || null,
+            never_upscale: !!val("never_upscale", false),
+            pixel_aspect: Number(val("pixel_aspect", 1)),
+            box_width: Number(val("box_width", 1920)),
+            box_height: Number(val("box_height", 1080)),
+            box_fit: String(val("box_fit", "fit")),
         };
     }
 
@@ -944,8 +1011,13 @@ function buildViewer(node) {
         if (planned) {
             const pct = (planned.w / state.srcW) * 100;
             const mp = (planned.w * planned.h) / 1e6;
+            const p = renderParams();
+            const canvas = boxCanvas(planned, p);
+            // box fill / pad: the viewer shows the resample; say where it lands.
+            const onto = (canvas.w !== planned.w || canvas.h !== planned.h)
+                ? `  → ${p.box_fit === "fill" ? "crop" : "pad"} ${canvas.w}×${canvas.h}` : "";
             resOut.textContent =
-                `${src} → ${planned.w}×${planned.h}  ${pct.toFixed(1)}%  ${mp.toFixed(2)} MP`;
+                `${src} → ${planned.w}×${planned.h}  ${pct.toFixed(1)}%  ${mp.toFixed(2)} MP${onto}`;
             resOut.style.color = planned.w > state.srcW ? "#e0b070" : "#cde";
         } else {
             resOut.textContent = src;
@@ -1223,13 +1295,15 @@ function buildViewer(node) {
 
     node._batRescaleWatch = () => {
         for (const name of ["mode", "scale", "target", "megapixels", "filter",
-                            "ringing", "multiple_of"]) {
+                            "ringing", "multiple_of", "never_upscale", "pixel_aspect",
+                            "box_width", "box_height", "box_fit"]) {
             const w = W(name);
             if (!w || w._batRescaleHooked) continue;
             w._batRescaleHooked = true;
             const orig = w.callback;
             w.callback = function (v, ...rest) {
                 try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
+                if (name === "mode") syncModeWidgets(node);
                 state.stale = true;
                 paintChrome();
                 draw();
@@ -1398,6 +1472,7 @@ app.registerExtension({
             });
             addBatFullscreen(this, editorWidget, el);
             this._batRescaleWatch?.();
+            syncModeWidgets(this);
             clampNodeSize(this, 380, 520);
             // Deferred: node.id is only final once litegraph has finished
             // constructing, and every localStorage key here is scoped by it.
@@ -1409,6 +1484,8 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function (info) {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
             repairLegacyRinging(this, info);
+            repairLegacySizing(this, info);
+            syncModeWidgets(this);
             return r;
         };
 

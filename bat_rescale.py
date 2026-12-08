@@ -122,7 +122,10 @@ RINGING = ["off", "negative", "local"]
 # convex averages and already stay inside their inputs' range.
 _RINGING_FILTERS = ("lanczos", "bicubic")
 MODES = ["factor", "long_edge", "short_edge", "width", "height",
-         "megapixels", "match_reference"]
+         "megapixels", "match_reference", "box"]
+# How `box` mode puts the image in box_width x box_height: inside it (fit),
+# covering it and cropped to it (fill), or inside it on a black border (pad).
+BOX_FITS = ["fit", "fill", "pad"]
 
 # Frames per chunk through the resampler. A 4K frame is ~100MB of float32, and
 # the resample holds an input chunk, an intermediate and an output at once, so a
@@ -171,7 +174,8 @@ def _snap(v: int, multiple: int) -> int:
 
 
 def plan_size(h, w, mode, scale, target, megapixels, multiple_of,
-              ref_h=None, ref_w=None):
+              ref_h=None, ref_w=None, never_upscale=False, pixel_aspect=1.0,
+              box_w=1920, box_h=1080, box_fit="fit"):
     """Output (height, width) for a source of `h`x`w`.
 
     Aspect ratio is preserved by every mode except ``match_reference``, whose
@@ -190,23 +194,61 @@ def plan_size(h, w, mode, scale, target, megapixels, multiple_of,
         # surprising failure, and the node logs it once per run.
         return _snap(h, multiple_of), _snap(w, multiple_of)
 
+    # Anamorphic: `pixel_aspect` is the width of one source pixel in display
+    # terms (2.0 for a 2x squeeze), so every mode sizes the DESQUEEZED frame
+    # and the output has square pixels. 1.0 is the old behaviour exactly.
+    pa = float(pixel_aspect) if pixel_aspect and float(pixel_aspect) > 0 else 1.0
+    we = w * pa
+
     if mode == "long_edge":
-        long_edge = max(h, w)
-        s = float(target) / long_edge
+        s = float(target) / max(h, we)
     elif mode == "short_edge":
-        s = float(target) / min(h, w)
+        s = float(target) / min(h, we)
     elif mode == "width":
-        s = float(target) / w
+        s = float(target) / we
     elif mode == "height":
         s = float(target) / h
     elif mode == "megapixels":
-        s = math.sqrt(max(float(megapixels), 1e-6) * 1e6 / (w * h))
+        s = math.sqrt(max(float(megapixels), 1e-6) * 1e6 / (we * h))
+    elif mode == "box":
+        sx = max(1, int(box_w)) / we
+        sy = max(1, int(box_h)) / h
+        s = max(sx, sy) if box_fit == "fill" else min(sx, sy)
     else:                                   # "factor"
         s = float(scale)
 
+    if never_upscale:
+        s = min(s, 1.0)
     s = max(s, 1e-6)
     return (_snap(_round_half_up(h * s), multiple_of),
-            _snap(_round_half_up(w * s), multiple_of))
+            _snap(_round_half_up(we * s), multiple_of))
+
+
+def box_canvas(out_h, out_w, mode, box_w, box_h, box_fit, multiple_of=1):
+    """The final frame size: the resampled size, except `box` fill / pad, which
+    land on the box itself (snapped like every other size)."""
+    if mode == "box" and box_fit in ("fill", "pad"):
+        m = max(1, int(multiple_of))
+        return _snap(max(1, int(box_h)), m), _snap(max(1, int(box_w)), m)
+    return int(out_h), int(out_w)
+
+
+def place_on_canvas(t, canvas_h, canvas_w):
+    """Centre an (N,H,W,...) batch on a canvas_h x canvas_w frame: cropped
+    where it is bigger (fill), on zeros where it is smaller (pad)."""
+    n, h, w = int(t.shape[0]), int(t.shape[1]), int(t.shape[2])
+    if (h, w) == (canvas_h, canvas_w):
+        return t
+    out = torch.zeros((n, canvas_h, canvas_w) + tuple(t.shape[3:]), dtype=t.dtype, device=t.device)
+    # Source and destination windows per axis: (start in src, start in dst, length).
+    def win(src, dst):
+        if src >= dst:
+            return (src - dst) // 2, 0, dst
+        return 0, (dst - src) // 2, src
+    sy, dy, ly = win(h, canvas_h)
+    sx, dx, lx = win(w, canvas_w)
+    out[:, dy:dy + ly, dx:dx + lx] = t[:, sy:sy + ly, sx:sx + lx]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -667,6 +709,43 @@ class BatRescale:
                         "Independent of clamp_output, which clamps to [0,1] "
                         "afterwards.",
                 }),
+                # Appended after `ringing`, so saved widgets_values keep their
+                # slots; their defaults are exactly the old behaviour.
+                # web/bat_rescale.js shows each only for the modes it affects
+                # and repairs a stray viewer value an old save hands them.
+                "never_upscale": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Never make the image bigger than it is: a mode "
+                               "asking for more is held at the source size "
+                               "(after any pixel_aspect desqueeze).",
+                }),
+                "pixel_aspect": ("FLOAT", {
+                    "default": 1.0, "min": 0.1, "max": 4.0, "step": 0.001,
+                    "tooltip": "Anamorphic: the width of one source pixel. 2.0 "
+                               "desqueezes a 2x anamorphic plate (1.33, 1.5, 1.8 "
+                               "are other common lenses), 0.5 squeezes. Every "
+                               "mode then sizes the desqueezed frame; the output "
+                               "has square pixels. 1.0 = off.",
+                }),
+                "box_width": ("INT", {
+                    "default": 1920, "min": 1, "max": 16384, "step": 1,
+                    "tooltip": "`box` mode: the frame to fit into.",
+                }),
+                "box_height": ("INT", {
+                    "default": 1080, "min": 1, "max": 16384, "step": 1,
+                    "tooltip": "`box` mode: the frame to fit into.",
+                }),
+                "box_fit": (BOX_FITS, {
+                    "default": "fit",
+                    "tooltip": "`box` mode, aspect always kept:\n"
+                               "fit — the whole image inside the box; the output "
+                               "is the image's size (one side = the box)\n"
+                               "fill — cover the box, centre-cropped to exactly "
+                               "box_width x box_height\n"
+                               "pad — the whole image inside the box, centred on "
+                               "black to exactly box_width x box_height (the mask "
+                               "output is 0 on the border)",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -697,7 +776,8 @@ class BatRescale:
 
     def run(self, image, mode, scale, target, megapixels, filter,
             multiple_of, clamp_output, preview_frame=0, ringing="off",
-            reference=None, mask=None, unique_id=None):
+            reference=None, mask=None, unique_id=None, never_upscale=False,
+            pixel_aspect=1.0, box_width=1920, box_height=1080, box_fit="fit"):
         if image.ndim != 4:
             raise ValueError(f"expected an (N,H,W,C) batch, got {tuple(image.shape)}")
         n, h, w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
@@ -710,8 +790,14 @@ class BatRescale:
                            "connected to `reference`; passing the size through.")
 
         filt = filter if filter in FILTERS else "lanczos"
+        box_fit = box_fit if box_fit in BOX_FITS else "fit"
         out_h, out_w = plan_size(h, w, mode, scale, target, megapixels,
-                                 multiple_of, ref_h, ref_w)
+                                 multiple_of, ref_h, ref_w,
+                                 never_upscale=bool(never_upscale),
+                                 pixel_aspect=pixel_aspect, box_w=box_width,
+                                 box_h=box_height, box_fit=box_fit)
+        canvas_h, canvas_w = box_canvas(out_h, out_w, mode, box_width, box_height,
+                                        box_fit, multiple_of)
 
         ringing = ringing if ringing in RINGING else "off"
         # On ComfyUI's compute device (the GPU when there is one), with
@@ -721,12 +807,17 @@ class BatRescale:
         if clamp_output:
             out = out.clamp(0.0, 1.0)
         out_mask = _resize_mask(mask, out_h, out_w, image.device)
+        # box fill / pad: crop or border onto the box (a no-op otherwise).
+        out = place_on_canvas(out, canvas_h, canvas_w)
+        out_mask = place_on_canvas(out_mask, canvas_h, canvas_w)
 
         idx = max(0, min(int(preview_frame), n - 1))
         ui = {
             "frames": [n],
             "src_w": [w], "src_h": [h],
             "out_w": [out_w], "out_h": [out_h],
+            # The frame actually output: the box for `box` fill / pad.
+            "canvas_w": [int(canvas_w)], "canvas_h": [int(canvas_h)],
             "preview_frame": [idx],
             "scale": [float(out_w) / w],
             # The viewer plans its sizes itself and has no way to learn an
@@ -745,7 +836,7 @@ class BatRescale:
 
         # The thumbnail JPEG is stashed to a sidecar so it stays out of the
         # prompt history — see bat_ui_ref.py. The viewer sees the same dict.
-        return {"ui": stash_ui(ui), "result": (out, int(out_w), int(out_h),
+        return {"ui": stash_ui(ui), "result": (out, int(canvas_w), int(canvas_h),
                                                float(out_w) / w, out_mask)}
 
     # ------------------------------------------------------------------
@@ -855,7 +946,9 @@ def render_pair(entry, p, roi, out_w, out_h, frame_index, magnify="smooth"):
     ref_w = p.get("ref_w") or meta.get("ref_w") or None
     out_full_h, out_full_w = plan_size(
         fh, fw, p["mode"], p["scale"], p["target"], p["megapixels"],
-        p["multiple_of"], ref_h, ref_w)
+        p["multiple_of"], ref_h, ref_w, never_upscale=p.get("never_upscale", False),
+        pixel_aspect=p.get("pixel_aspect", 1.0), box_w=p.get("box_width", 1920),
+        box_h=p.get("box_height", 1080), box_fit=p.get("box_fit", "fit"))
     sx, sy = out_full_w / fw, out_full_h / fh
 
     x, y, rw, rh = (float(v) for v in roi)
@@ -1024,6 +1117,11 @@ def params_from_request(body):
         "multiple_of": int(_num(body.get("multiple_of", 1), 1, 1, 256)),
         "ref_h": None if body.get("ref_h") in (None, 0) else int(_num(body.get("ref_h"), 0, 1, 16384)),
         "ref_w": None if body.get("ref_w") in (None, 0) else int(_num(body.get("ref_w"), 0, 1, 16384)),
+        "never_upscale": body.get("never_upscale") in (True, "true", 1, "1"),
+        "pixel_aspect": _num(body.get("pixel_aspect", 1.0), 1.0, 0.1, 4.0),
+        "box_width": int(_num(body.get("box_width", 1920), 1920, 1, 16384)),
+        "box_height": int(_num(body.get("box_height", 1080), 1080, 1, 16384)),
+        "box_fit": body.get("box_fit") if body.get("box_fit") in BOX_FITS else "fit",
     }
 
 
