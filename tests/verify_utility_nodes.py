@@ -22,11 +22,10 @@ what that workflow computes. Six claims are load-bearing enough to test:
    emits FLOAT on slot 0 and INT on slot 1. Migrating without moving the
    output link turns every frame count in the graph into a float.
 
-4. **The display nodes' `enabled` toggle actually gates evaluation.**
-   `OUTPUT_NODE` is read off the class by execution.py and cannot vary per
-   instance, so laziness is the only mechanism that can stop a parked readout
-   pinning its upstream branch into every queue. If `check_lazy_status`ceases
-   to return `[]` when disabled, the toggle becomes decorative.
+4. **The display nodes never request an input that is not there.** Asking
+   for an unwired lazy input makes the executor raise and fails the whole
+   queue. (Their old `enabled` toggle is gone; tests/verify_show_any.py covers
+   the replacement and its retro-compat.)
 
 5. **Passthrough is identity.** These nodes get inserted mid-wire. Returning a
    copy, or a rendering, instead of the object itself would be an invisible
@@ -250,27 +249,25 @@ def test_show(bs):
         check(f"{name} is an OUTPUT_NODE", cls.OUTPUT_NODE is True,
               "a dead-end readout never executes otherwise")
         inst = cls()
-        check(f"{name} enabled -> requests its input",
-              inst.check_lazy_status(enabled=True, value=None) == ["value"])
-        check(f"{name} enabled but unwired -> requests nothing",
-              inst.check_lazy_status(enabled=True) == [],
+        check(f"{name} wired -> requests its input",
+              inst.check_lazy_status(value=None) == ["value"])
+        check(f"{name} unwired -> requests nothing",
+              inst.check_lazy_status() == [],
               "requesting an unwired input fails the whole prompt")
-        check(f"{name} disabled -> requests nothing",
-              inst.check_lazy_status(enabled=False) == [],
-              "this is the only thing that keeps a parked readout from "
-              "pinning its upstream branch into every queue")
+        check(f"{name} has no enabled toggle any more",
+              "enabled" not in cls.INPUT_TYPES()["required"])
         opt = cls.INPUT_TYPES()["optional"]["value"][1]
         check(f"{name} value input is lazy", opt.get("lazy") is True)
 
     a = bs.BatShowAny()
     sentinel = {"frames": 48}
-    out = a.show(True, sentinel)
+    out = a.show(sentinel)
     check("ShowAny passes the same object through",
           out["result"][0] is sentinel, "a copy would be an invisible change")
     check("ShowAny renders text", "48" in out["ui"]["text"][0])
-    off = a.show(False, None)
-    check("ShowAny says it is disabled", "disabled" in off["ui"]["text"][0])
-    check("ShowAny outputs None while disabled", off["result"] == (None,))
+    none = a.show()
+    check("ShowAny with no input says so", "nothing to show" in none["ui"]["text"][0])
+    check("ShowAny outputs None with no input", none["result"] == (None,))
 
     t = bs.BatShowTensorShape()
     try:
@@ -279,7 +276,7 @@ def test_show(bs):
         print("  skip  tensor report (no torch)")
         return
     x = torch.rand(48, 1080, 1920, 3)
-    r = t.show(True, x)
+    r = t.show(x)
     text = r["ui"]["text"][0]
     check("ShowTensorShape passes the tensor through", r["result"][0] is x)
     check("report names the shape", "[48, 1080, 1920, 3]" in text)
@@ -340,8 +337,8 @@ def test_migrations():
           "ComfyNumberConvert emits FLOAT on 0, INT on 1")
 
     seeded = ctx.eval("JSON.stringify(__got['easy showAnything'].mapWidgetValues([]))")
-    check("showAnything migrates as enabled", seeded == "[true]",
-          "otherwise the readout comes back switched off")
+    check("showAnything migrates with no widget values", seeded == "[]",
+          "the readouts have no widgets since the enabled toggle went")
 
     # BAT targets must actually be registered, or the popup offers a
     # replacement that cannot be placed.
@@ -373,9 +370,12 @@ def test_show_js():
     ctx.eval(auto_stub_js(src))
     ctx.eval("""
         var __el = null;
-        var document = {createElement: function(){
-            __el = {style:{}, textContent:"", scrollTop: 0};
-            return __el;
+        var document = {createElement: function(tag){
+            var e = {style:{}, textContent:"", scrollTop: 0, children: [],
+                     appendChild: function(c){ this.children.push(c); },
+                     addEventListener: function(){}};
+            if (tag === "pre") __el = e;   // the text panel, not the Copy button
+            return e;
         }};
         var console = {log:function(){}, warn:function(){}, error:function(){}};
         var setTimeout = function(f){ f(); };

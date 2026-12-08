@@ -156,7 +156,7 @@ The HDR nodes work with a separate LTX reconstruction workflow. Export their lin
 
 | Node | Use it to… |
 | --- | --- |
-| **Show Any** | Display a value and pass it through. |
+| **Show Any** | Display a value and pass it through; says why when there is nothing to show. Bypass it (Ctrl+B) to park it in a template. |
 | **Show Tensor Shape** | Show a tensor's shape, range, and memory use. |
 | **Convert Any** | Convert to text, number, or boolean. |
 | **Any to String** | Render a value as text or JSON. |
