@@ -110,6 +110,7 @@ from PIL import Image
 
 # The kernels, and the request-value coercion, come from the blend node so the
 # pack has one lanczos rather than two that can drift apart.
+from . import bat_interrupt as _interrupt
 from .bat_advanced_blend import _kernel, _num
 from .bat_ui_ref import stash_ui
 
@@ -380,17 +381,67 @@ def resample_region(img, out_h, out_w, filt,
     return out
 
 
-def resize_batch(images, out_h, out_w, filt, chunk=CHUNK_FRAMES, ringing="off"):
+def resize_batch(images, out_h, out_w, filt, chunk=CHUNK_FRAMES, ringing="off",
+                 device=None, progress=False):
     """Resize an (N,H,W,C) batch, chunked over frames. Unclamped unless
-    ``ringing`` says otherwise (see `resample_region`)."""
-    n, h, w, _c = images.shape
+    ``ringing`` says otherwise (see `resample_region`).
+
+    ``device``: where the maths runs (the node passes ComfyUI's compute
+    device, the GPU when there is one); the result comes back on the input's
+    device, written chunk by chunk into one preallocated batch. A chunk that
+    runs out of GPU memory is redone on the CPU, and so is the rest.
+
+    A 4-channel batch is RGBA: it is resampled PREMULTIPLIED and divided back
+    afterwards, so a lanczos edge between an opaque pixel and a transparent
+    one doesn't pull the transparent pixel's (meaningless) colour into the
+    opaque side as a fringe. Fully opaque frames come out the same as before.
+
+    ``progress``: drive ComfyUI's progress bar and honour Cancel between
+    chunks (the node does; the preview and mask paths don't).
+    """
+    n, h, w, c = images.shape
     if (h, w) == (int(out_h), int(out_w)):
         return images
-    parts = []
+    dev = torch.device(device) if device is not None else images.device
+    out = None
+    bar = _interrupt.progress(n) if progress else None
     for i in range(0, n, chunk):
-        blk = images[i:i + chunk].to(torch.float32)
-        parts.append(resample_region(blk, out_h, out_w, filt, ringing=ringing))
-    return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+        if progress:
+            _interrupt.check()
+        src = images[i:i + chunk]
+        try:
+            res = _resize_chunk(src, out_h, out_w, filt, ringing, dev)
+        except torch.cuda.OutOfMemoryError:
+            logger.warning("Bat_Rescale: out of GPU memory at frame %d; "
+                           "finishing on the CPU.", i)
+            torch.cuda.empty_cache()
+            dev = torch.device("cpu")
+            res = _resize_chunk(src, out_h, out_w, filt, ringing, dev)
+        if out is None:
+            out = torch.empty((n, res.shape[1], res.shape[2], c), dtype=torch.float32,
+                              device=images.device)
+        out[i:i + src.shape[0]] = res.to(images.device)
+        if bar is not None:
+            bar.update(int(src.shape[0]))
+    return out
+
+
+def _resize_chunk(src, out_h, out_w, filt, ringing, dev):
+    blk = src.to(dev, torch.float32)
+    if blk.shape[-1] != 4:
+        return resample_region(blk, out_h, out_w, filt, ringing=ringing)
+    alpha = blk[..., 3:4]
+    pre = torch.cat([blk[..., :3] * alpha, alpha], dim=-1)
+    res = resample_region(pre, out_h, out_w, filt, ringing=ringing)
+    # Alpha is coverage: lanczos ringing below 0 or above 1 means nothing
+    # there, and dividing by a negative alpha would flip the colour's sign.
+    a = res[..., 3:4].clamp(0.0, 1.0)
+    # Divide back where there is coverage; where the resampled alpha is ~0
+    # the colour is undefined, and 0 is what a premultiplied comp would show.
+    safe = a > 1e-6
+    rgb = torch.where(safe, res[..., :3] / torch.where(safe, a, torch.ones_like(a)),
+                      torch.zeros_like(res[..., :3]))
+    return torch.cat([rgb, a], dim=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +709,10 @@ class BatRescale:
                                  multiple_of, ref_h, ref_w)
 
         ringing = ringing if ringing in RINGING else "off"
-        out = resize_batch(image, out_h, out_w, filt, ringing=ringing)
+        # On ComfyUI's compute device (the GPU when there is one), with
+        # Cancel and the progress bar between chunks.
+        out = resize_batch(image, out_h, out_w, filt, ringing=ringing,
+                           device=_preview_device(), progress=True)
         if clamp_output:
             out = out.clamp(0.0, 1.0)
         out_mask = _resize_mask(mask, out_h, out_w, image.device)

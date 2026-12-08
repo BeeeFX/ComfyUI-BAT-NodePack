@@ -659,7 +659,91 @@ def test_legacy_ringing_restore():
           not re.search(r"\.(inputs|outputs)\s*\[", src))
 
 
+def test_processing():
+    print("\nprocessing: device, Cancel, progress, RGBA")
+    torch.manual_seed(7)
+    with torch.inference_mode():                     # what ComfyUI 0.45 hands a node
+        rgb = torch.rand(6, 24, 32, 3)
+        rgba = torch.cat([rgb, torch.ones(6, 24, 32, 1)], dim=-1)
+
+    plain = rescale.resize_batch(rgb, 12, 16, "lanczos")
+    opaque = rescale.resize_batch(rgba, 12, 16, "lanczos")
+    check("an opaque RGBA frame: same colour as the RGB resize, alpha stays 1",
+          torch.allclose(opaque[..., :3], plain, atol=1e-5)
+          and torch.allclose(opaque[..., 3], torch.ones_like(opaque[..., 3]), atol=1e-5))
+
+    # Opaque red on the left, a transparent pixel whose stored colour is green
+    # on the right: straight resampling drags the green into the red edge.
+    edge = torch.zeros(1, 8, 16, 4)
+    edge[..., :8, 0] = 1.0
+    edge[..., :8, 3] = 1.0
+    edge[..., 8:, 1] = 1.0
+    out = rescale.resize_batch(edge, 8, 6, "lanczos")
+    straight = rescale.resample_region(edge, 8, 6, "lanczos")
+    covered = out[..., 3] > 0.05
+    check("premultiplied: no green fringe where the result has coverage",
+          float(out[..., 1][covered].abs().max()) < 1e-5,
+          f"max green {float(out[..., 1][covered].abs().max()):.4f}")
+    check("...which straight resampling did have",
+          float(straight[..., 1][straight[..., 3] > 0.05].max()) > 0.05)
+    check("alpha stays inside [0,1] (lanczos rings it otherwise)",
+          float(out[..., 3].min()) >= 0.0 and float(out[..., 3].max()) <= 1.0
+          and (float(straight[..., 3].min()) < 0.0 or float(straight[..., 3].max()) > 1.0))
+    clear = rescale.resize_batch(torch.zeros(1, 8, 8, 4).index_fill_(3, torch.tensor([1]), 1.0), 4, 4, "lanczos")
+    check("a fully transparent frame comes out colour 0, alpha 0",
+          float(clear.abs().max()) == 0.0)
+
+    calls = {"n": 0}
+    real_check = rescale._interrupt.check
+
+    def cancel_on_third():
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("interrupted")
+    rescale._interrupt.check = cancel_on_third
+    try:
+        rescale.resize_batch(rgb, 12, 16, "lanczos", chunk=2, progress=True)
+        cancelled = False
+    except RuntimeError:
+        cancelled = True
+    finally:
+        rescale._interrupt.check = real_check
+    check("Cancel is honoured between chunks", cancelled and calls["n"] == 3)
+
+    seen = []
+    real_progress = rescale._interrupt.progress
+    rescale._interrupt.progress = lambda n: types.SimpleNamespace(update=seen.append)
+    try:
+        rescale.resize_batch(rgb, 12, 16, "lanczos", chunk=4, progress=True)
+    finally:
+        rescale._interrupt.progress = real_progress
+    check("the progress bar advances by each chunk, to the whole batch", seen == [4, 2], str(seen))
+
+    real_chunk = rescale._resize_chunk
+    state = {"oom": True, "devs": []}
+
+    def oom_once(src, oh, ow, filt, ringing, dev):
+        state["devs"].append(str(dev))
+        if state["oom"]:
+            state["oom"] = False
+            raise torch.cuda.OutOfMemoryError("fake")
+        return real_chunk(src, oh, ow, filt, ringing, dev)
+    rescale._resize_chunk = oom_once
+    try:
+        got = rescale.resize_batch(rgb, 12, 16, "lanczos", chunk=4)
+    finally:
+        rescale._resize_chunk = real_chunk
+    check("out of GPU memory: the chunk is redone on the CPU, result unchanged",
+          torch.allclose(got, plain, atol=1e-6) and state["devs"][-1] == "cpu", str(state["devs"]))
+
+    node = rescale.BatRescale()
+    res = node.run(rgb, "factor", 0.5, 1024, 1.0, "lanczos", 1, False)["result"]
+    check("the node: an inference-mode batch resizes, on the input's device",
+          tuple(res[0].shape) == (6, 12, 16, 3) and res[0].device == rgb.device)
+
+
 if __name__ == "__main__":
+    test_processing()
     test_region_exact()
     test_blend_parity()
     test_plan_size_parity()
