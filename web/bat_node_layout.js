@@ -157,7 +157,17 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
         ? height
         : () => (typeof height === "number" ? height : 240);
 
+    let w = null;                   // the widget, once addDOMWidget returns
     const getMin = () => Math.max(1, Math.round(measure()));
+    // The frontend places a DOM widget's element at its row's y + margin and
+    // makes it (row height - 2 * margin) tall (DomWidgets). The editor's own
+    // floor is its design height (the min-height published below), so the
+    // row has to be that plus both margins: asking for the design height alone
+    // left the editor 20 px taller than its slot, hanging 10 px past the
+    // node's bottom edge (Crop, Frame Picker, Rescale, Despill). `w` is read
+    // at call time; 10 is DOMWidgetImpl's default margin.
+    const pad = () => 2 * (Number.isFinite(w?.margin) ? w.margin : 10);
+    const getSlotMin = () => getMin() + pad();
     // A growable widget with no explicit cap used to advertise
     // Number.MAX_SAFE_INTEGER. Under Nodes 1.0 that was harmless — clampNodeSize
     // pinned node.size straight after. On earlier 2.0 builds height was derived
@@ -174,20 +184,19 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
     const getMax = growable
         ? () => {
             const cap = capOf();
-            return cap != null ? Math.round(cap) : Math.round(getMin() * GROW_FACTOR);
+            return (cap != null ? Math.round(cap) : Math.round(getMin() * GROW_FACTOR)) + pad();
         }
-        : getMin;                       // pinned: min === max
+        : getSlotMin;                   // pinned: min === max
 
-    let w = null;
     try {
         w = node.addDOMWidget(name, type, el, {
             serialize: false,
             hideOnZoom: false,
             // Nodes 1.0 DOM widgets and the 2.0 DOMWidgetImpl default both read
             // these option callbacks.
-            getMinHeight: getMin,
+            getMinHeight: getSlotMin,
             getMaxHeight: getMax,
-            getHeight: getMin,
+            getHeight: getSlotMin,
             ...rest,
         });
     } catch (e) {
@@ -235,7 +244,7 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
             // hidden by setBatWidgetHidden() would still claim its full height
             // from any layout pass that asks the widget directly.
             if (w.type === "hidden") return { minHeight: 0, maxHeight: 0, minWidth: 0 };
-            return { minHeight: getMin(), maxHeight: getMax(), minWidth };
+            return { minHeight: getSlotMin(), maxHeight: getMax(), minWidth };
         };
     } catch (_) { /* frozen widget object on some builds — options still apply */ }
 
@@ -261,7 +270,7 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
             // it, so a growable editor gave the frontend a floor and no ceiling
             // — the CSS-var half of the runaway-height bug. (getMax() ===
             // getMin() in the pinned case, so this covers both.)
-            el.style.setProperty("--comfy-widget-min-height", `${getMin()}px`);
+            el.style.setProperty("--comfy-widget-min-height", `${getSlotMin()}px`);
             el.style.setProperty("--comfy-widget-max-height", `${getMax()}px`);
             // A plain min-height so the element has a height source in ANY flex
             // context — this alone stops bat_crop / bat_ref_aligner collapsing.

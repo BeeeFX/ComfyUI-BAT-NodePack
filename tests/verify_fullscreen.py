@@ -550,8 +550,10 @@ def test_layout_guard():
     print("\na re-measure cannot fight the overlay")
     ctx = make_ctx()
     ctx.eval("var t = build();")
+    # The published row height is the editor's 540 plus the DOM widget's margin
+    # top and bottom (2 x 10): the frontend gives the element row - 2 x margin.
     check("publishVars set a floor while docked", ctx,
-          "t.root.style.getPropertyValue('--comfy-widget-min-height')", "540px")
+          "t.root.style.getPropertyValue('--comfy-widget-min-height')", "560px")
     ctx.eval("t.handle.enter();")
     # This is what refreshBatLayout() does, and Layered Images calls it whenever
     # the layer stack changes. force=true is the caller that used to win.
@@ -562,7 +564,7 @@ def test_layout_guard():
           "t.root.style.getPropertyValue('--comfy-widget-min-height')", "")
     ctx.eval("t.handle.exit();")
     check("floor is republished on the way out", ctx,
-          "t.root.style.getPropertyValue('--comfy-widget-min-height')", "540px")
+          "t.root.style.getPropertyValue('--comfy-widget-min-height')", "560px")
 
 
 def test_escape():
