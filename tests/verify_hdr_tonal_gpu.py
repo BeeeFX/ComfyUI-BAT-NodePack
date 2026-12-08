@@ -112,7 +112,10 @@ def main():
         print("\nGPU parity")
         gpu_dev = torch.device("cuda")
         name = torch.cuda.get_device_name(0)
-        big_plate, big_hdr = inputs(n=24, h=1080, w=1920, seed=5)
+        # Small by default: enough to prove CPU == GPU at a real frame size
+        # on a shared card. HDR_GPU_FRAMES raises it for a timing run.
+        nf = int(os.environ.get("HDR_GPU_FRAMES", "4"))
+        big_plate, big_hdr = inputs(n=nf, h=1080, w=1920, seed=5)
         hdr._compute_device = lambda: torch.device("cpu")
         t0 = time.perf_counter()
         c = run(node, big_plate, big_hdr)
@@ -127,11 +130,12 @@ def main():
         hdr._compute_device = real_dev
         d_disp = float((c[0] - g[0]).abs().max())
         d_lin = float(((c[1] - g[1]).abs() / c[1].abs().clamp(min=1.0)).max())
-        print(f"  ..    {name}: 24 x 1920x1080, CPU {t_cpu:.2f}s, GPU {t_gpu:.2f}s "
+        print(f"  ..    {name}: {nf} x 1920x1080, CPU {t_cpu:.2f}s, GPU {t_gpu:.2f}s "
               f"({t_cpu / max(t_gpu, 1e-9):.1f}x)")
         check("GPU == CPU: image_out (max abs diff < 1e-4)", d_disp < 1e-4, f"{d_disp:.2e}")
         check("GPU == CPU: linear_out (relative < 1e-4)", d_lin < 1e-4, f"{d_lin:.2e}")
         check("outputs come back on the inputs' device (CPU)", g[0].device.type == "cpu")
+        print(f"  ..    peak VRAM allocated by this process: {torch.cuda.max_memory_allocated() / 2**20:.0f} MiB")
 
     print()
     if _failures:
