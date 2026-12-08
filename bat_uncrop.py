@@ -354,10 +354,14 @@ class BatUncrop:
         gy = pv / max(1, paste_h - 1) * 2.0 - 1.0
         grid = torch.stack([gx, gy], dim=-1).unsqueeze(0).expand(target_n, H, W, 2)
 
-        # Sample paste through the inverse-rotation grid (zeros outside paste).
+        # Sample paste through the inverse-rotation grid. Border padding, not
+        # zeros: the coverage at the rotated edge comes from the mask below.
+        # With zeros the colour was already scaled by that coverage and the
+        # blend scaled it again (base·(1−t) + P·t·t), which darkened the plate
+        # by up to 25% along the rect's outline: a thin dotted dark line.
         paste_nchw = paste.permute(0, 3, 1, 2)
         sampled = F.grid_sample(paste_nchw, grid, mode="bilinear",
-                                padding_mode="zeros", align_corners=True)
+                                padding_mode="border", align_corners=True)
         paste_canvas = sampled.permute(0, 2, 3, 1)
 
         # Sample a paste-local feather mask through the same grid so the
@@ -505,8 +509,9 @@ class BatUncrop:
             grid = torch.stack([gx, gy], dim=-1).unsqueeze(0)
 
             paste_nchw = paste.permute(0, 3, 1, 2)
+            # Border padding: see the scalar path (zeros darkened the edge).
             sampled = F.grid_sample(paste_nchw, grid, mode="bilinear",
-                                    padding_mode="zeros", align_corners=True)
+                                    padding_mode="border", align_corners=True)
             paste_canvas = sampled.permute(0, 2, 3, 1)
 
             local = _feather_local(paste_h, paste_w, feather_px, device, dtype)
