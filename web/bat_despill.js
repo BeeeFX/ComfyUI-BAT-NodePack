@@ -90,7 +90,7 @@ function ensureStyles() {
     s.id = "bat-despill-styles";
     s.textContent = `
 .bat-despill-root { display:flex; flex-direction:column; gap:4px; width:100%; height:100%; box-sizing:border-box;
-  font:12px/1.3 sans-serif; color:#ddd; }
+  font:12px/1.3 sans-serif; color:var(--fg-color, #ddd); }
 .bat-despill-row { display:flex; align-items:center; gap:4px; flex:0 0 auto; flex-wrap:wrap; }
 .bat-despill-row button, .bat-despill-row select { background:#333; color:#ddd; border:1px solid #555; border-radius:4px;
   padding:2px 7px; cursor:pointer; font:inherit; }
