@@ -96,6 +96,26 @@ try:
 except ValueError:
     check("mismatched frame counts refused", True)
 
+print("sizes")
+half = torch.from_numpy(sec[::2, ::2].copy())[None]          # MEMatte at half resolution
+full = torch.from_numpy(prim)[None]
+mh, *_ = merge_mattes(full, half)
+mf, *_ = merge_mattes(full, torch.nn.functional.interpolate(half[None], size=prim.shape, mode="bilinear",
+                                                            align_corners=False)[0])
+check("a half-resolution secondary is resized, not refused", mh.shape == full.shape)
+check("...and merges like the same matte resized up front", torch.allclose(mh, mf, atol=1e-6),
+      float((mh - mf).abs().max()))
+import logging
+seen = []
+h = logging.Handler(); h.emit = lambda r: seen.append(r.getMessage())
+mm_logger = logging.getLogger(merge_mattes.__module__)
+mm_logger.addHandler(h)
+try:
+    merge_mattes(torch.zeros(1, 10, 20), torch.zeros(1, 10, 10))
+finally:
+    mm_logger.removeHandler(h)
+check("a different aspect is stretched with a warning", any("different aspect" in m for m in seen), seen)
+
 if len(sys.argv) == 3:
     print("real pair")
     P = torch.from_numpy(np.load(sys.argv[1])["a"].astype(np.float32) / 255)
