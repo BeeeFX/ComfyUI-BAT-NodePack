@@ -37,6 +37,7 @@ import time
 import uuid
 import zlib
 from collections import OrderedDict
+from fractions import Fraction
 from typing import Optional
 
 import numpy as np
@@ -446,7 +447,32 @@ def _snap_frame_rate(frame_rate: float):
     return f"{fps}", fps
 
 
-def _remove_partial_output(output_path: str) -> None:
+def _fps_rational(frame_rate: float):
+    """(numerator, denominator) for an EXR header's framesPerSecond: the NTSC
+    snap's exact x000/1001, else the rate as a small fraction (24 -> 24/1,
+    12.5 -> 25/2)."""
+    rational, value = _snap_frame_rate(frame_rate)
+    if "/" in rational:
+        num, den = rational.split("/", 1)
+        return int(num), int(den)
+    frac = Fraction(value).limit_denominator(1001)
+    return frac.numerator, frac.denominator
+
+
+def _hash_prefix(filename_prefix: str):
+    """Split a `####` prefix ("sh010/comp.####") into (directory part, file
+    name before the run, padding, file name after the run), or None when the
+    file-name part has no `#` run. The LAST run in the name counts, as for the
+    Loader's patterns; a `#` in a folder name is just part of the folder."""
+    head, name = os.path.split(str(filename_prefix or "").replace("\\", "/"))
+    runs = list(re.finditer(r"#+", name))
+    if not runs:
+        return None
+    run = runs[-1]
+    return head, name[:run.start()], len(run.group(0)), name[run.end():]
+
+
+def _remove_partial_output(output_path: str, frames=None) -> None:
     """Delete whatever an aborted encode left at `output_path`.
 
     A single file is removed outright. A printf pattern (image sequence)
@@ -462,7 +488,12 @@ def _remove_partial_output(output_path: str) -> None:
                 pass
         return
     seq_dir = head.replace("%%", "%")
-    for _, frame_path in _scan_sequence(seq_dir, tail):
+    for index, frame_path in _scan_sequence(seq_dir, tail):
+        # `frames` (a range): only this render's numbers. A `####` prefix
+        # writes into a folder that can hold earlier renders of the same
+        # pattern, and those must survive this one failing.
+        if frames is not None and index not in frames:
+            continue
         try:
             os.remove(frame_path)
         except OSError:
@@ -857,7 +888,7 @@ def _png_itxt_chunk(key: str, value: str) -> bytes:
     )
 
 
-def _embed_png_sequence_metadata(seq_dir: str, metadata: dict) -> None:
+def _embed_png_sequence_metadata(seq_dir: str, metadata: dict, files=None) -> None:
     """Splice an iTXt chunk into every PNG under `seq_dir`, losslessly.
 
     A printf-pattern sequence isn't a single droppable file, but an individual
@@ -871,7 +902,10 @@ def _embed_png_sequence_metadata(seq_dir: str, metadata: dict) -> None:
     if not blocks:
         return
 
-    for fn in sorted(os.listdir(seq_dir)):
+    # `files`: just the frames this render wrote. A `####` prefix writes into
+    # a folder it may share with other renders, which must not be touched.
+    names = sorted(os.listdir(seq_dir)) if files is None else [os.path.basename(f) for f in files]
+    for fn in names:
         if not fn.lower().endswith(".png"):
             continue
         fpath = os.path.join(seq_dir, fn)
@@ -904,7 +938,8 @@ def _oiio():
         return None
 
 
-def _write_sequence_oiio(images, fmt, widget_values, output_path, metadata) -> None:
+def _write_sequence_oiio(images, fmt, widget_values, output_path, metadata,
+                         start_number: int = 1, frame_rate: Optional[float] = None) -> None:
     """Write an EXR sequence through OpenImageIO rather than ffmpeg.
 
     ffmpeg's `exr` encoder only offers none / rle / zip1 / zip16 — no DWAA,
@@ -965,13 +1000,21 @@ def _write_sequence_oiio(images, fmt, widget_values, output_path, metadata) -> N
         # branch of _pack.
         arr = np.ascontiguousarray(arr[:, :, :channels], dtype=np.float32)
 
-        # image2's printf pattern is 1-based, so keep the same numbering the
-        # ffmpeg path produced or a re-render would sit alongside the old
-        # frames instead of replacing them.
-        path = output_path % (i + 1) if "%" in output_path else output_path
+        # Numbered from `start_number` (1 unless the node's start_frame says
+        # otherwise), the same numbering the ffmpeg path writes, or a
+        # re-render would sit alongside the old frames instead of replacing them.
+        path = output_path % (start_number + i) if "%" in output_path else output_path
 
         spec = oiio.ImageSpec(w, h, channels, dtype)
         spec.attribute("compression", compression)
+        if frame_rate:
+            # So whatever reads the sequence back (🦇 Loader's fps 0, Nuke,
+            # RV) knows its rate: a bare frame sequence carries none otherwise.
+            try:
+                spec.attribute("FramesPerSecond", oiio.TypeDesc("rational"),
+                               _fps_rational(frame_rate))
+            except Exception:
+                pass
         for key, value in (metadata or {}).items():
             # Header attributes, not sidecars — a stray attribute must never
             # cost the artist the frame, so failures here are swallowed.
@@ -1007,8 +1050,11 @@ def _encode(
     output_path: str,
     audio_path: Optional[str],
     metadata: Optional[dict] = None,
+    start_number: int = 1,
 ) -> None:
-    """Pipe raw frames through ffmpeg to produce a video at output_path."""
+    """Pipe raw frames through ffmpeg to produce a video at output_path.
+
+    `start_number` is the first frame's number in an image-sequence pattern."""
     n, h, w, c = images.shape
     if c not in (3, 4):
         raise ValueError(f"Expected RGB/RGBA tensor, got {c} channels.")
@@ -1021,11 +1067,12 @@ def _encode(
     if fmt.get("writer") == "oiio":
         if _oiio() is not None:
             try:
-                _write_sequence_oiio(images, fmt, widget_values, output_path, metadata)
+                _write_sequence_oiio(images, fmt, widget_values, output_path, metadata,
+                                     start_number=start_number, frame_rate=frame_rate)
             except BaseException:
                 # Interrupted or failed part-way: don't leave a short sequence
                 # sitting in output/ looking like a finished render.
-                _remove_partial_output(output_path)
+                _remove_partial_output(output_path, range(start_number, start_number + n))
                 raise
             return
         logger.warning(
@@ -1178,6 +1225,9 @@ def _encode(
             if meta_mode == "ffmpeg_mov":
                 args += ["-movflags", "+faststart+use_metadata_tags"]
 
+        if _SEQ_TOKEN_RE.search(os.path.basename(output_path)):
+            # image2 numbers from 1 unless told otherwise.
+            args += ["-start_number", str(int(start_number))]
         args.append(output_path)
 
         proc = subprocess.Popen(
@@ -1288,7 +1338,7 @@ def _encode(
                         pipe.close()
                     except Exception:
                         pass
-                _remove_partial_output(output_path)
+                _remove_partial_output(output_path, range(start_number, start_number + n))
     finally:
         if meta_file and os.path.isfile(meta_file):
             try:
@@ -1355,7 +1405,15 @@ class BatVideoCombine:
             "required": {
                 "images":          ("IMAGE",),
                 "frame_rate":      ("FLOAT", {"default": 24.0, "min": 1.0, "max": 240.0, "step": 0.01}),
-                "filename_prefix": ("STRING", {"default": "BatVideo"}),
+                "filename_prefix": ("STRING", {
+                    "default": "BatVideo",
+                    "tooltip": "Where to save, under output/ (a / makes folders).\n"
+                               "Image sequences: a #### run names the frames themselves, "
+                               "e.g. sh010/comp.#### writes sh010/comp.1001.exr, "
+                               "comp.1002.exr ... (no counter, so a re-render replaces "
+                               "its frames). The first number is start_frame, else 1001. "
+                               "Without ####, a sequence goes in a numbered folder from 1.",
+                }),
                 # H264 is the studio default — broad player support, sane
                 # quality/size trade-off, hardware-decoded on every artist
                 # box. The legacy implicit-first-alphabetical default was
@@ -1365,6 +1423,15 @@ class BatVideoCombine:
             },
             "optional": _CodecWidgetInputs({
                 "audio": ("AUDIO",),
+                # A socket only (forceInput): a widget here would shift the
+                # positional widgets_values that STATIC_LAYOUTS has to parse.
+                "start_frame": ("INT", {
+                    "forceInput": True, "default": 1, "min": 0, "max": 10_000_000,
+                    "tooltip": "Image sequences: the first frame's number. Wire "
+                               "🦇 Loader's first_frame to keep a plate's numbering. "
+                               "Unconnected: 1001 when filename_prefix has a #### "
+                               "run, else 1 (as before).",
+                }),
             }),
             "hidden": {
                 "prompt": "PROMPT",
@@ -1393,7 +1460,7 @@ class BatVideoCombine:
 
     def combine(self, images, frame_rate, filename_prefix, format,
                 save_output, audio=None, prompt=None, extra_pnginfo=None,
-                loop_count=None, pingpong=None, unique_id=None,
+                loop_count=None, pingpong=None, unique_id=None, start_frame=None,
                 **format_widget_kwargs):
         # `loop_count` and `pingpong` were dropped from the node on 2026-08-06.
         # An API-format prompt exported from the Stable release still names
@@ -1444,16 +1511,47 @@ class BatVideoCombine:
         else:
             output_dir = folder_paths.get_temp_directory()
             preview_type = "temp"
+        ext = fmt["extension"]
+        # A `####` run in the prefix names the frames themselves, Nuke-style:
+        # "sh010/comp.####" writes sh010/comp.1001.exr ... with no counter
+        # and no numbered subfolder, so a re-render replaces its frames.
+        hashed = _hash_prefix(filename_prefix) if "%" in ext else None
+        if hashed is None and "#" in str(filename_prefix) and "%" not in ext:
+            logger.warning("Bat_VideoCombine: #### numbers image sequences only; "
+                           "%s writes one file, so the # stay in its name.", format)
+        try:
+            start_number = int(start_frame) if start_frame is not None else (1001 if hashed else 1)
+        except (TypeError, ValueError):
+            start_number = 1001 if hashed else 1
+        start_number = max(0, start_number)
+
+        # The directory half goes through get_save_image_path either way: it
+        # is what keeps a prefix inside output/ (it raises on "../").
+        save_prefix = (os.path.join(hashed[0], "frame") if hashed and hashed[0]
+                       else "frame" if hashed else filename_prefix)
         full_dir, base, counter, subfolder, _ = folder_paths.get_save_image_path(
-            filename_prefix, output_dir, images.shape[2], images.shape[1],
+            save_prefix, output_dir, images.shape[2], images.shape[1],
         )
         os.makedirs(full_dir, exist_ok=True)
 
-        ext = fmt["extension"]
         # Image-sequence formats use printf-style extensions (`%05d.png`);
         # land them in a subfolder so a hundred PNGs don't clutter output/.
         seq_dir = None
-        if "%" in ext:
+        if hashed:
+            _head, before, pad, after = hashed
+            suffix = ext.split(".", 1)[1] if "." in ext else ext
+            # Literal `%` in the name doubled: both writers read the path as
+            # a printf pattern (see below).
+            pattern = before.replace("%", "%%") + f"%0{pad}d" + after.replace("%", "%%")
+            if not after.lower().endswith("." + suffix.lower()):    # "comp.####.exr" is fine too
+                pattern += ("" if pattern.endswith(".") else ".") + suffix
+            seq_dir = full_dir
+            output_path = os.path.join(seq_dir.replace("%", "%%"), pattern)
+            preview_filename = pattern
+            preview_subfolder = os.path.relpath(seq_dir, output_dir)
+            if preview_subfolder == ".":
+                preview_subfolder = ""
+        elif "%" in ext:
             seq_dir = os.path.join(full_dir, f"{base}_{counter:05d}")
             os.makedirs(seq_dir, exist_ok=True)
             # Both writers read the WHOLE path as a printf pattern — ffmpeg's
@@ -1494,6 +1592,7 @@ class BatVideoCombine:
                 output_path=output_path,
                 audio_path=audio_path,
                 metadata=metadata,
+                start_number=start_number,
             )
         finally:
             if audio_path and os.path.isfile(audio_path):
@@ -1510,7 +1609,9 @@ class BatVideoCombine:
                 if meta_mode == "webp_exif":
                     _embed_webp_metadata(output_path, metadata)
                 elif meta_mode == "png_text" and seq_dir is not None:
-                    _embed_png_sequence_metadata(seq_dir, metadata)
+                    written = [os.path.join(seq_dir, os.path.basename(output_path) % (start_number + i))
+                               for i in range(int(images.shape[0]))]
+                    _embed_png_sequence_metadata(seq_dir, metadata, files=written)
             except Exception as exc:
                 logger.warning(
                     "Bat_VideoCombine: failed to embed %s metadata: %s",
