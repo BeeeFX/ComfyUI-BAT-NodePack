@@ -35,7 +35,7 @@ import {
 } from "./bat_hdr_preview.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
 import { easeName, applyEase, EASES, EASE_LABELS } from "./bat_easing.js";
-import { gradeCoefficients, restoreLegacyLiftMode } from "./bat_grade.js";
+import { buildChannelPanel, channelCoefficients, restoreLegacyLiftMode, CH_KEYS, CH_IDENTITY } from "./bat_grade.js";
 
 const NODE_TYPE = "Bat_AnimatedGrade";
 
@@ -53,6 +53,23 @@ const DEFAULT_GRADE = {
     clamp_white: false,
     clamp_black: false,
 };
+// Bat_Grade's per-channel trims + saturation, flattened so each one keys and
+// eases like the master params (`r_lift`, `g_gamma`, ...). A key without them
+// = identity, so keys saved before they existed grade exactly as before.
+const CHANNEL_DEFAULTS = { saturation: 1.0 };
+for (const c of "rgb") for (const k of CH_KEYS) CHANNEL_DEFAULTS[`${c}_${k}`] = CH_IDENTITY[k];
+Object.assign(DEFAULT_GRADE, CHANNEL_DEFAULTS);
+const NUMERIC = Object.keys(DEFAULT_GRADE).filter((k) => typeof DEFAULT_GRADE[k] === "number");
+
+// Resolved params -> the { ch, sat } shape bat_grade.js's channel helpers take.
+function channelGradeOf(p) {
+    const ch = {};
+    for (const c of "rgb") {
+        ch[c] = {};
+        for (const k of CH_KEYS) ch[c][k] = +p[`${c}_${k}`];
+    }
+    return { ch, sat: +p.saturation };
+}
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -308,17 +325,9 @@ function buildEditor(node) {
         // The segment's curve belongs to the EARLIER key — same rule and
         // table as the render (bat_animated_grade.py / bat_easing.py).
         const t = applyEase((f - prev) / (nxt - prev), easeName(kfs[String(prev)]));
-        return {
-            blackpoint: a.blackpoint + (b.blackpoint - a.blackpoint) * t,
-            whitepoint: a.whitepoint + (b.whitepoint - a.whitepoint) * t,
-            lift:       a.lift       + (b.lift       - a.lift) * t,
-            gain:       a.gain       + (b.gain       - a.gain) * t,
-            multiply:   a.multiply   + (b.multiply   - a.multiply) * t,
-            offset:     a.offset     + (b.offset     - a.offset) * t,
-            gamma:      a.gamma      + (b.gamma      - a.gamma) * t,
-            clamp_white: a.clamp_white,
-            clamp_black: a.clamp_black,
-        };
+        const out = { clamp_white: a.clamp_white, clamp_black: a.clamp_black };
+        for (const k of NUMERIC) out[k] = a[k] + (b[k] - a[k]) * t;
+        return out;
     }
 
     // The high-precision tile and the frame thumbs are different sizes
@@ -375,10 +384,13 @@ function buildEditor(node) {
         const p = resolveGradeAtFrame(gradeFrame);
         const bp = +p.blackpoint, wp = +p.whitepoint;
         const lift = +p.lift, gain = +p.gain, mult = +p.multiply, off = +p.offset;
-        const gamma = Math.max(+p.gamma, 0.01);
-        const invG = 1 / gamma;
-        const { a: A, b: B } = gradeCoefficients(bp, wp, lift, gain, mult, off,
-                                                 W("lift_mode")?.value);
+        // Per-channel coefficients — the master trimmed by the key's R/G/B
+        // values, as _apply_grade_rgb (all three equal when untrimmed).
+        const cc = channelCoefficients(bp, wp, lift, gain, mult, off, +p.gamma,
+                                       W("lift_mode")?.value, channelGradeOf(p));
+        const [Ar, Ag, Ab] = cc.A, [Br, Bg, Bb] = cc.B, [gr, gg, gb] = cc.invG;
+        const anyG = gr !== 1 || gg !== 1 || gb !== 1;
+        const sat = cc.sat;
         const cw = !!p.clamp_white, cb = !!p.clamp_black;
         // Float32, stride 3, whether it came from a frame JPEG or the 16-bit
         // tile. Grading in float and quantising only at the write below is the
@@ -395,14 +407,19 @@ function buildEditor(node) {
         const view = inspectBar.gain;
         for (let i = 0, sp = 0, q = 0; i < n; i++, sp += 3, q += 4) {
             const r0 = src[sp], g0 = src[sp + 1], b0 = src[sp + 2];
-            // Levels as one multiply-add — see gradeCoefficients (bat_grade.js).
-            let r = r0 * A + B, g = g0 * A + B, b = b0 * A + B;
+            // Levels as one multiply-add per channel — see channelCoefficients (bat_grade.js).
+            let r = r0 * Ar + Br, g = g0 * Ag + Bg, b = b0 * Ab + Bb;
             // Negatives skip the gamma and pass through linear; `cb` below
             // decides whether they survive (mirrors _apply_grade).
-            if (invG !== 1) {
-                if (r > 0) r = Math.pow(r, invG);
-                if (g > 0) g = Math.pow(g, invG);
-                if (b > 0) b = Math.pow(b, invG);
+            if (anyG) {
+                if (r > 0) r = Math.pow(r, gr);
+                if (g > 0) g = Math.pow(g, gg);
+                if (b > 0) b = Math.pow(b, gb);
+            }
+            // Saturation around Rec.709 luma, before the clamps (_apply_grade_rgb).
+            if (sat !== 1) {
+                const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
             }
             if (cw) { if (r > 1) r = 1; if (g > 1) g = 1; if (b > 1) b = 1; }
             if (cb) { if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0; }
@@ -475,6 +492,8 @@ function buildEditor(node) {
     function freshKey(f) {
         const k = resolveGradeAtFrame(f);
         delete k.ease;
+        // Identity channel trims are what an absent key means: leave them out.
+        for (const [n, v] of Object.entries(CHANNEL_DEFAULTS)) if (k[n] === v) delete k[n];
         return k;
     }
 
@@ -591,6 +610,37 @@ function buildEditor(node) {
             sidebar.appendChild(row);
             sliderRefs[t] = { checkbox: cb, refresh };
         }
+
+        // Per-channel trims + saturation: Bat_Grade's channel switch, reading
+        // the values at the playhead and keying only what the artist moved
+        // (same rule as the sliders above).
+        const channels = buildChannelPanel({
+            read: () => channelGradeOf(resolveGradeAtFrame(state.currentFrame)),
+            write: (cg) => {
+                const now = resolveGradeAtFrame(state.currentFrame);
+                const next = { saturation: cg.sat };
+                for (const c of "rgb") for (const k of CH_KEYS) next[`${c}_${k}`] = cg.ch[c][k];
+                const kf = editableKeyframe();
+                for (const [n, v] of Object.entries(next)) {
+                    if (v === now[n]) continue;     // only the value that moved
+                    // Absent = identity, so an identity value is stored by omission.
+                    if (v === CHANNEL_DEFAULTS[n]) delete kf[n]; else kf[n] = v;
+                }
+                persist();
+                schedulePaint();
+            },
+        });
+        channels.el.style.padding = "4px 0";
+        channels.el.style.borderTop = "1px solid #2a2f36";
+        for (const ev of ["pointerdown", "pointermove", "pointerup", "click"]) {
+            channels.el.addEventListener(ev, (e) => e.stopPropagation());
+        }
+        // One history entry / key-strip refresh per release, as the sliders.
+        channels.el.addEventListener("change", () => renderKeyStrip());
+        channels.el.addEventListener("click", () => renderKeyStrip(), true);
+        sidebar.appendChild(channels.el);
+        sliderRefs.channels = { refresh: channels.sync };
+        channels.sync();
     }
 
     function refreshSliders() {
