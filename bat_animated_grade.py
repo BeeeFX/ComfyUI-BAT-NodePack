@@ -44,6 +44,7 @@ from .bat_hdr_preview import hdr_tile
 from .bat_ui_ref import stash_ui
 
 # Re-use the grade math from the static node so the two stay in lockstep.
+from .bat_crop import _mask_batch
 from .bat_grade import LIFT_MODES, _apply_grade
 
 logger = logging.getLogger("[Bat_AnimatedGrade]")
@@ -64,6 +65,12 @@ _TOGGLES = ("clamp_white", "clamp_black")
 
 
 def _b64_jpeg(arr_hwc: np.ndarray, max_dim: int = 720, quality: int = 78) -> str:
+    # Pillow 13 refuses mode "RGB" for an RGBA or 1-channel array (older
+    # Pillow scrambled the preview instead): keep the colour channels, or
+    # show a single channel as grey.
+    if arr_hwc.shape[-1] != 3:
+        arr_hwc = (arr_hwc[..., :3] if arr_hwc.shape[-1] > 3
+                   else np.repeat(arr_hwc[..., :1], 3, axis=-1))
     im = Image.fromarray(arr_hwc, "RGB")
     if max(im.size) > max_dim:
         r = max_dim / max(im.size)
@@ -199,6 +206,7 @@ class BatAnimatedGrade:
 
     def grade(self, image, state, mask=None, lift_mode="nuke"):
         n, H, W, _ = image.shape
+        mask = _mask_batch(mask)
         try:
             doc = json.loads(state) if state else {}
         except (TypeError, ValueError):

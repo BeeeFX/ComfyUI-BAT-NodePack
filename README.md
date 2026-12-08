@@ -54,7 +54,7 @@ For EXRs, **EXR Layer** selects passes and **Cryptomatte Matte** builds masks fr
 
 ### Object segmentation
 
-**SAM 3.1 Segmenter** shows the mask live as you click the object, or finds it from a description ("person"), then tracks it through the clip in both directions. It runs on ComfyUI's built-in SAM 3.1; see [model setup](#optional-features). **SeC Segmenter** is slower but finds the object again across hard edit cuts; it needs [extra setup](#optional-features).
+**SAM 3.1 Segmenter** shows the mask live as you click the object, or finds it from a description ("person"), then tracks it through the clip in both directions. It runs on ComfyUI's built-in SAM 3.1; see [model setup](#optional-features). **SeC Segmenter** is slower but finds the object again across hard edit cuts; it needs [extra setup](#optional-features). If its editor shows no picture, run it once without points: it stops at once, before loading the model, and puts the clip in the editor so you can click the object.
 
 ### Keying clean-up
 

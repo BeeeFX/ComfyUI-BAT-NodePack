@@ -464,6 +464,61 @@ def test_round2_js_sources():
           "state.doc.imgW = " not in anim and "state.doc.frameCount = " not in anim)
 
 
+def test_inspect_bar_keys():
+    """Grade / Animated Grade's Inspect + view-exposure strip is per node.
+
+    The key was built in onNodeCreated from node.id, which is not final there
+    (-1 on 1.58), so every Grade read and wrote one shared entry. Runs
+    buildInspectBar under quickjs with a minimal DOM and a timer queue.
+    """
+    print("\ninspect bar state is per node")
+    try:
+        import quickjs
+    except ImportError:
+        print("  skip  (pip install quickjs)")
+        return
+    import re
+    src = open(os.path.join(PACK, "web", "bat_hdr_preview.js"), encoding="utf-8").read()
+    src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
+    src = re.sub(r"^export ", "", src, flags=re.M)
+    ctx = quickjs.Context()
+    ctx.eval("""
+        var store = {}, timers = [];
+        var localStorage = { getItem(k) { return k in store ? store[k] : null; },
+                             setItem(k, v) { store[k] = String(v); } };
+        function setTimeout(f) { timers.push(f); return timers.length; }
+        function el() { return { style: {}, append() {}, appendChild() {}, title: "",
+                                 addEventListener(t, f) { (this.on = this.on || {})[t] = f; } }; }
+        var document = { createElement: el };
+    """)
+    ctx.eval(src)
+    ctx.eval("""
+        var a = { id: -1 }, b = { id: -1 }, changes = 0;
+        store["view_7"] = JSON.stringify({ inspect: false, exposure: 3 });
+        var barA = buildInspectBar({ node: a, storageKey: () => "view_" + a.id,
+                                     hasHdr: () => true, onChange: () => changes++ });
+        var barB = buildInspectBar({ node: b, storageKey: () => "view_" + b.id,
+                                     hasHdr: () => true, onChange: () => changes++ });
+        a.id = 7; b.id = 8;                        // configure() settles the ids
+        while (timers.length) timers.shift()();
+    """)
+    check("each bar loads its own node's saved exposure once the id is final",
+          ctx.eval("barA.exposure") == 3 and ctx.eval("barB.exposure") == 0,
+          f"{ctx.eval('barA.exposure')} / {ctx.eval('barB.exposure')}")
+    check("nothing was written under the unsettled id",
+          not ctx.eval("'view_-1' in store"))
+    check("a fixed string key still works (loaded at build)",
+          ctx.eval("""(function () {
+              store["fixed"] = JSON.stringify({ exposure: -2 });
+              return buildInspectBar({ node: {}, storageKey: "fixed", hasHdr: () => true }).exposure;
+          })()""") == -2)
+    gsrc = open(os.path.join(PACK, "web", "bat_grade.js"), encoding="utf-8").read()
+    asrc = open(os.path.join(PACK, "web", "bat_animated_grade.js"), encoding="utf-8").read()
+    check("Grade and Animated Grade pass a per-node key function",
+          'storageKey: () => batNodeCacheKey(app, "bat_grade_view", node)' in gsrc
+          and 'storageKey: () => batNodeCacheKey(app, "bat_anim_grade_view", node)' in asrc)
+
+
 def main():
     bc, bu, bac, bg, bag = load_pack_modules()
     test_rotated_round_trip(bc, bu)
@@ -476,6 +531,7 @@ def main():
     test_lanczos(bu)
     test_sidecar(bc, bg)
     test_round2_js_sources()
+    test_inspect_bar_keys()
     if _failures:
         print(f"\n{len(_failures)} check(s) failed")
         sys.exit(1)

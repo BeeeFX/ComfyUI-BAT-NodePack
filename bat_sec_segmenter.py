@@ -23,6 +23,7 @@ all of them behind the canvas. See ``web/bat_sec_segmenter.js``.
 """
 
 import base64
+import logging
 from io import BytesIO
 
 from PIL import Image
@@ -30,6 +31,8 @@ from PIL import Image
 from . import bat_sec_advanced as adv
 from . import bat_sec_runtime as rt
 from .bat_ui_ref import stash_ui
+
+logger = logging.getLogger(__name__)
 
 # Preview strip pushed back to the editor after a run, so scrubbing
 # frame_index_select re-previews without re-running a multi-minute
@@ -96,6 +99,9 @@ class BatSecSegmenter:
                     "tooltip": "Optional 🦇 SeC Advanced Params node. Unconnected = defaults.",
                 }),
             },
+            # Not a widget, so nothing in widgets_values moves: lets a run with
+            # no prompt address the editor's preview (see _send_preview).
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE")
@@ -121,6 +127,9 @@ eyeball the result — set the look with `mask_preview`.
 
 Drop or paste an image onto the node to set the reference plate manually;
 otherwise the preview follows `frame_index_select` from the connected clip.
+No picture in the editor? Run once without points: the node stops straight
+away (before loading the model) and sends the clip to the editor, so you can
+click the object and run again.
 
 Needs a SeC checkpoint in `ComfyUI/models/sams` — see `bat_sec/NOTICE.md`.
 Wire a **🦇 SeC Advanced Params** node into `advanced` for model choice,
@@ -157,9 +166,65 @@ device, tracking direction and the rest.
             "frame_count": [count],
         }
 
+    def _send_preview(self, unique_id, frames):
+        """Push the strip to this node's editor now, outside a normal return.
+
+        For a run that is about to stop with an error: ComfyUI only sends a
+        node's ``ui`` when it returns, so a prompt-less run never gave the
+        editor a picture to click on — the strip was the very thing the artist
+        needed to make the prompt. This sends the same "executed" message the
+        executor would, which the frontend routes to onExecuted like any run.
+        Returns False when there is no browser to send to (API run, tests).
+        """
+        try:
+            import server
+        except ImportError:                       # outside ComfyUI (tests)
+            return False
+        try:
+            instance = server.PromptServer.instance
+            if not unique_id or instance.client_id is None:
+                return False
+            instance.send_sync("executed", {
+                "node": unique_id,
+                "display_node": unique_id,
+                "output": stash_ui(self._preview_payload(frames)),
+                # The frontend drops an "executed" for another workflow's prompt.
+                "prompt_id": getattr(instance, "last_prompt_id", None),
+            }, instance.client_id)
+            return True
+        except Exception as exc:
+            logger.warning("[Bat SeC] could not send the clip to the editor: %s", exc)
+            return False
+
     def segment(self, frames, points_store, coordinates, neg_coordinates, bbox_store,
                 bboxes, width, height, frame_index_select, auto_unload_model,
-                mask_preview=rt.MASK_PREVIEW_DEFAULT, advanced=None, input_mask=None):
+                mask_preview=rt.MASK_PREVIEW_DEFAULT, advanced=None, input_mask=None,
+                unique_id=None):
+        # Prompts first, model second: checking them costs nothing, the 4B
+        # build ~40 s. With nothing to seed from, hand the editor the clip so
+        # the artist can place the point, then stop with the same message.
+        try:
+            prompts = rt.prepare_prompts(
+                frames,
+                positive_points=coordinates,
+                negative_points=neg_coordinates,
+                bbox=bboxes,
+                input_mask=input_mask,
+                # The editor's coord space is its width/height widgets, which
+                # track its background plate. If someone loaded a proxy as the
+                # plate, the clicks are in proxy space — rescale them onto the
+                # real frames instead of segmenting the wrong pixels.
+                editor_size=(int(width), int(height)),
+                # The widget reads 'frame_index_select' for artists; the runtime
+                # keeps SeC's own term for the same thing.
+                annotation_frame_idx=frame_index_select,
+            )
+        except rt.NoPromptError as exc:
+            if self._send_preview(unique_id, frames):
+                raise rt.NoPromptError(
+                    f"{exc} The clip is now in the editor: place the point and run again.") from None
+            raise
+
         settings = adv.resolve(advanced)
 
         model_file = settings["model_file"]
@@ -184,18 +249,8 @@ device, tracking direction and the rest.
             masks = rt.segment(
                 model,
                 frames,
-                positive_points=coordinates,
-                negative_points=neg_coordinates,
-                bbox=bboxes,
-                input_mask=input_mask,
-                # The editor's coord space is its width/height widgets, which
-                # track its background plate. If someone loaded a proxy as the
-                # plate, the clicks are in proxy space — rescale them onto the
-                # real frames instead of segmenting the wrong pixels.
-                editor_size=(int(width), int(height)),
+                prompts=prompts,
                 tracking_direction=settings["tracking_direction"],
-                # The widget reads 'frame_index_select' for artists; the runtime
-                # keeps SeC's own term for the same thing.
                 annotation_frame_idx=frame_index_select,
                 object_id=settings["object_id"],
                 max_frames_to_track=settings["max_frames_to_track"],

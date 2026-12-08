@@ -397,6 +397,9 @@ class BatRoto:
         th, tw = (max(1, int(h * r)), max(1, int(w * r))) if r < 1 else (h, w)
         for i in range(0, n, stride):
             fr = images[i][..., :3]
+            if fr.shape[-1] != 3:
+                # A 1-channel IMAGE: Pillow 13 refuses it as "RGB", show it grey.
+                fr = fr[..., :1].expand(*fr.shape[:-1], 3)
             if (th, tw) != (h, w):
                 # NCHW-contiguous first: on CPU the antialiased kernel is ~3x
                 # slower on the channels-last view the permute alone gives.

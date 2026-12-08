@@ -11,6 +11,7 @@ Pair-aware: works regardless of whether intermediate nodes changed the
 processed batch's resolution or frame count (lengths are broadcast).
 """
 
+import logging
 import math
 
 import torch
@@ -24,6 +25,11 @@ import torch.nn.functional as F
 try:
     from .bat_rescale import resize_batch as _float_resize
 except Exception:
+    # Say so: the fallback clips HDR and quantises the paste to 8-bit, so
+    # Uncrop's output would change with nothing in the log to explain it.
+    logging.getLogger("BAT").warning(
+        "[Bat_Uncrop] the float lanczos (bat_rescale) failed to import; lanczos "
+        "falls back to core's 8-bit resize", exc_info=True)
     _float_resize = None
 try:
     from comfy.utils import common_upscale as _common_upscale
@@ -57,6 +63,24 @@ def _resize_nhwc(t, h, w, mode):
     # [0,1], which clipped every HDR value above 1.
     return out.permute(0, 2, 3, 1).clamp(
         t.amin().item(), t.amax().item()).contiguous()
+
+
+def _match_channels(proc, c_plate):
+    """Give the processed batch the plate's channel count.
+
+    Returns (proc, keep): `keep` is how many leading channels really came from
+    the processed image; the caller restores the plate's channels from there
+    on. A single grey channel onto a colour plate is spread to RGB first."""
+    cp = proc.shape[-1]
+    if cp >= c_plate:
+        return proc[..., :c_plate], c_plate
+    if cp == 1 and c_plate >= 3:
+        proc = proc.expand(*proc.shape[:-1], 3)
+        cp = 3
+    if cp < c_plate:
+        pad = proc.new_zeros(*proc.shape[:-1], c_plate - cp)
+        proc = torch.cat([proc, pad], dim=-1)
+    return proc, cp
 
 
 def _broadcast_to(batch, target_n):
@@ -170,6 +194,22 @@ class BatUncrop:
     FUNCTION = "uncrop"
 
     def uncrop(self, processed, crop_info, fit_mode, filter, feather_px):
+        # Crop an RGBA plate, run the crop through anything that returns RGB
+        # (most nodes), and the paste used to fail on a 3-vs-4 channel
+        # mismatch. Composite the channels both sides have and keep the
+        # plate's extra ones (its alpha) as they were; a processed image with
+        # MORE channels than the plate loses the extras.
+        original = crop_info.get("original_image") if isinstance(crop_info, dict) else None
+        keep = None
+        if original is not None and processed.shape[-1] != original.shape[-1]:
+            processed, keep = _match_channels(processed, original.shape[-1])
+        out, m = self._uncrop(processed, crop_info, fit_mode, filter, feather_px)
+        if keep is not None and keep < out.shape[-1]:
+            plate = _broadcast_to(original.to(out.dtype), out.shape[0])
+            out[..., keep:] = plate[..., keep:].to(out.device)
+        return (out, m)
+
+    def _uncrop(self, processed, crop_info, fit_mode, filter, feather_px):
         if not isinstance(crop_info, dict) or "original_image" not in crop_info:
             raise ValueError("Bat_Uncrop: missing crop_info from a Bat_Crop node")
         original = crop_info["original_image"]

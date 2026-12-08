@@ -234,11 +234,51 @@ def _resolve_widget_values(fmt: dict, overrides: dict) -> dict:
     for name, spec in widgets.items():
         opts = spec.get("options")
         if opts and values.get(name) is not None and values[name] not in opts:
+            # API / Farm / Bridge prompts can send a number for a string
+            # option (slices 24 vs "24", bit_depth 10 vs "10"): match the
+            # spelling and keep the option's own value, as Volt Write does.
+            # It used to fall back to the default ("not a valid slices").
+            same = next((o for o in opts if str(o) == str(values[name])), None)
+            if same is not None:
+                values[name] = same
+                continue
             logger.warning(
                 "Bat_VideoCombine: %s is not a valid %s for %s — using %r.",
                 values[name], name, fmt.get("label", "format"), spec.get("default"),
             )
             values[name] = spec.get("default", opts[0])
+
+    # Keep numbers inside the widget's range. The node's widgets enforce
+    # min/max; an API / Farm / Bridge prompt doesn't, and e.g. crf 99 went
+    # straight to libx264 (0-51) and failed the whole encode. Clamp and say
+    # so, as Volt Write does. A numeric string ("20") is read as a number.
+    for name, spec in widgets.items():
+        kind = spec.get("type")
+        value = values.get(name)
+        if kind not in ("INT", "FLOAT") or value is None or isinstance(value, bool):
+            continue
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                logger.warning("Bat_VideoCombine: %s=%r is not a number — using %r.",
+                               name, values[name], spec.get("default"))
+                values[name] = spec.get("default")
+                continue
+        if not isinstance(value, (int, float)):
+            continue
+        clamped = value
+        if spec.get("min") is not None:
+            clamped = max(spec["min"], clamped)
+        if spec.get("max") is not None:
+            clamped = min(spec["max"], clamped)
+        if kind == "INT":
+            clamped = int(round(clamped))
+        if clamped != values[name]:
+            if clamped != value:
+                logger.warning("Bat_VideoCombine: %s=%r is outside %s's range — using %r.",
+                               name, values[name], fmt.get("label", "format"), clamped)
+            values[name] = clamped
 
     _infer_sources(fmt, overrides, values)
 
@@ -566,7 +606,10 @@ def _audio_to_pcm_path(audio: dict, temp_dir: str) -> Optional[str]:
     sr = int(audio.get("sample_rate", 44100))
     pcm = np.clip(wave * 32767.0, -32768, 32767).astype(np.int16).T  # (samples, channels)
 
-    path = os.path.join(temp_dir, f"bat_audio_{int(time.time() * 1000)}.wav")
+    # uuid, not a millisecond timestamp: farm instances started from one
+    # install share this temp dir, and two encodes in the same millisecond
+    # muxed each other's audio (and the first to finish deleted the other's).
+    path = os.path.join(temp_dir, f"bat_audio_{uuid.uuid4().hex}.wav")
     ch = pcm.shape[1]
     n = pcm.shape[0]
     data_bytes = pcm.tobytes()
@@ -897,7 +940,15 @@ def _write_sequence_oiio(images, fmt, widget_values, output_path, metadata) -> N
             level = int(widget_values.get("dwa_level", 45))
         except (TypeError, ValueError):
             level = 45
-        compression = f"{compression}:{max(0, level)}"
+        if level < 1:
+            # OIIO reads "dwaa:0" as "no level given", i.e. the default 45, so
+            # a 0 silently became 45. There is no lossless DWA level to give
+            # instead; 1 is the least lossy one, as Volt Write does.
+            logger.warning("Bat_VideoCombine: DWA level %d isn't writable (OpenEXR "
+                           "reads 0 as its default, 45); writing level 1, the "
+                           "least lossy. Use zip/piz for lossless.", level)
+            level = 1
+        compression = f"{compression}:{level}"
 
     pbar = None
     try:
@@ -1249,6 +1300,52 @@ def _encode(
 # ─── The node ───────────────────────────────────────────────────────────────
 
 
+# The two retired widgets combine() still accepts by name for old API prompts.
+_RETIRED_WIDGETS = ("loop_count", "pingpong")
+
+
+def _codec_widget_names() -> set:
+    """Every codec widget a format JSON declares (and every derived target),
+    plus the retired ones — the names the JS may put in a prompt."""
+    names = set(_RETIRED_WIDGETS)
+    for fmt in _load_formats().values():
+        names.update((fmt.get("widgets") or {}).keys())
+        names.update((fmt.get("derived") or {}).keys())
+    return names
+
+
+class _CodecWidgetInputs(dict):
+    """The node's `optional` inputs, answering for the codec widgets as well.
+
+    The codec widgets (crf, preset, profile, bit_depth, alpha, …) are added by
+    the JS per format, so INPUT_TYPES never declared them — and ComfyUI's
+    executor drops every prompt input the class does not declare
+    (execution.get_input_data keeps a non-link value only when get_input_info
+    finds a category for it). So every render used the JSON defaults whatever
+    the node showed: ProRes 4444 came out HQ 4:2:2, a 10-bit h264 came out
+    8-bit, EXR compression and DWA level were ignored.
+
+    Only the known names answer, so a stray key in an API prompt is still
+    dropped. Validation walks the real keys only, and /object_info serialises
+    the real items only, so the node's face and validation do not change.
+    Same idea as bat_vace_batch._FlexibleOptional, narrowed to a fixed list.
+    """
+
+    def __init__(self, base):
+        super().__init__(base)
+        self._extra = _codec_widget_names()
+
+    def __contains__(self, key):
+        return super().__contains__(key) or key in self._extra
+
+    def __getitem__(self, key):
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        if key in self._extra:
+            return ("*",)
+        raise KeyError(key)
+
+
 class BatVideoCombine:
     """Encode an IMAGE batch to a video file and preview it on the node."""
 
@@ -1266,12 +1363,13 @@ class BatVideoCombine:
                 "format":          (_format_choices(), {"default": "video/h264-mp4"}),
                 "save_output":     ("BOOLEAN", {"default": True}),
             },
-            "optional": {
+            "optional": _CodecWidgetInputs({
                 "audio": ("AUDIO",),
-            },
+            }),
             "hidden": {
                 "prompt": "PROMPT",
                 "extra_pnginfo": "EXTRA_PNGINFO",
+                "unique_id": "UNIQUE_ID",
             },
         }
 
@@ -1295,7 +1393,7 @@ class BatVideoCombine:
 
     def combine(self, images, frame_rate, filename_prefix, format,
                 save_output, audio=None, prompt=None, extra_pnginfo=None,
-                loop_count=None, pingpong=None,
+                loop_count=None, pingpong=None, unique_id=None,
                 **format_widget_kwargs):
         # `loop_count` and `pingpong` were dropped from the node on 2026-08-06.
         # An API-format prompt exported from the Stable release still names
@@ -1325,6 +1423,18 @@ class BatVideoCombine:
         # crf / preset / profile / etc.; callers that don't (e.g. the API)
         # just get the defaults. `derived` widgets are then computed from
         # another widget's value — see _resolve_widget_values.
+        # Second way in for the codec values: this node's own entry in the
+        # prompt (Volt Write's approach). The executor normally hands them over
+        # through _CodecWidgetInputs, but that leans on how it looks names up;
+        # a ComfyUI change that copies `optional` into a plain dict would drop
+        # them silently again. Values that did arrive as arguments (and linked
+        # inputs, which only arrive that way) win.
+        own = ((prompt or {}).get(str(unique_id)) or {}).get("inputs") or {}
+        if own:
+            codec_names = _codec_widget_names().difference(_RETIRED_WIDGETS)
+            for name, value in own.items():
+                if name in codec_names and not isinstance(value, (list, tuple)):
+                    format_widget_kwargs.setdefault(name, value)
         widget_values = _resolve_widget_values(fmt, format_widget_kwargs)
 
         # Output path under output/ or temp/ depending on save_output.
@@ -1844,7 +1954,9 @@ def _transcode_preview(target: dict, fps: float, trc: str,
     Encodes to a `.part` sibling and renames on success, so an aborted or
     failed encode can never leave a truncated mp4 in the cache for the next
     request to serve as a valid hit."""
-    part = f"{cached}.part"
+    # Unique per call: the per-key asyncio lock only serialises this process,
+    # and instances sharing a temp dir would otherwise write one .part file.
+    part = f"{cached}.{uuid.uuid4().hex[:8]}.part"
     try:
         subprocess.run([
             _ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "warning",
@@ -1867,6 +1979,9 @@ def _transcode_preview(target: dict, fps: float, trc: str,
         logger.warning("Bat_VideoCombine: preview transcode failed: %s", stderr[-500:])
         return {"error": "transcode failed", "stderr": stderr[-2000:]}
     except Exception as exc:
+        # A timeout or a missing ffmpeg: the artist only sees "preview could
+        # not be decoded", so the reason has to be in the server log.
+        logger.warning("Bat_VideoCombine: preview transcode failed: %s", exc)
         return {"error": str(exc)}
     finally:
         if os.path.exists(part):

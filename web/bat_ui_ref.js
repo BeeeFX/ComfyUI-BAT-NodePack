@@ -29,7 +29,12 @@ const UI_KEY = "bat_ui";
 export async function batFetchUi(token) {
     try {
         const r = await api.fetchApi(`/bat/ui/${encodeURIComponent(token)}`);
-        if (!r.ok) return null;
+        if (!r.ok) {
+            // Pruned, or the temp dir was wiped (restart, another instance
+            // sharing it): the editor keeps its old picture, so say why.
+            console.warn(`[BAT] preview payload expired (HTTP ${r.status}); re-run the node to refresh it`);
+            return null;
+        }
         return await r.json();
     } catch (e) {
         console.warn("[BAT] preview payload fetch failed:", e);

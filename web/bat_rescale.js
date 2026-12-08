@@ -287,6 +287,12 @@ function buildViewer(node) {
 
     const root = document.createElement("div");
     root.tabIndex = 0;
+    // Nodes 2.0's TransformPane hands every wheel to the graph unless the
+    // target sits inside a focused `[data-capture-wheel="true"]` element
+    // (useCanvasInteractions). The pointerdown below focuses `root`, but
+    // without the mark the wheel still zoomed the graph, not the picture. The
+    // other viewers get it from attachZoomControl, which Rescale doesn't use.
+    root.setAttribute("data-capture-wheel", "true");
     root.style.cssText = `
         position:relative; display:flex; flex-direction:column; outline:none;
         background:#0a0a0a; border:1px solid #2a2a2a; border-radius:4px;
@@ -1188,7 +1194,7 @@ function buildViewer(node) {
         const next = Math.max(0, Math.min(n - 1, currentFrame() + delta));
         if (next === currentFrame()) return;
         w.value = next;
-        try { w.callback?.(next); } catch (_) {}
+        try { w.callback?.(next); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
         // The pair is deliberately NOT dropped. Dropping it fell back to the
         // whole-frame thumbnail, which is the frame PYTHON shipped — so asking
@@ -1218,8 +1224,8 @@ function buildViewer(node) {
             if (!w || w._batRescaleHooked) continue;
             w._batRescaleHooked = true;
             const orig = w.callback;
-            w.callback = function (v) {
-                try { orig?.call(this, v); } catch (_) {}
+            w.callback = function (v, ...rest) {
+                try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                 state.stale = true;
                 paintChrome();
                 draw();
@@ -1230,8 +1236,8 @@ function buildViewer(node) {
         if (pf && !pf._batRescaleHooked) {
             pf._batRescaleHooked = true;
             const orig = pf.callback;
-            pf.callback = function (v) {
-                try { orig?.call(this, v); } catch (_) {}
+            pf.callback = function (v, ...rest) {
+                try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                 // Same reasoning as stepFrame(): hold the picture, don't fall
                 // back to the anchor thumbnail. Debounced rather than
                 // immediate because dragging a litegraph number widget emits a

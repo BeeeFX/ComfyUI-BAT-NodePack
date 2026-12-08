@@ -107,7 +107,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 
 | Display name                  | Category           | What it does |
 |-------------------------------|--------------------|---|
-| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0). The viewport has a scrubber; after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
+| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0). The viewport has a scrubber (`bat_scrub.js`'s frame timeline: grab anywhere on the bar, the drag holds when the pointer leaves it, and only one frame load runs at a time while you drag); after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
 
 ### VACE
 
@@ -476,6 +476,11 @@ duplicated per node:
   upstream to a file-backed loader and maps a batch index to the file frame
   through each loader's trim maths. Shared by the SeC and SAM 3.1 segmenters;
   `tests/verify_sec_frame_bounds.py` checks the maths against the loaders.
+  When none of that reaches a picture (an unknown loader, a VRI, a generated
+  batch, a subgraph input), both get one from a run with no prompt: SAM 3.1
+  returns an empty mask with the clip's token, and SeC sends its preview strip
+  to the editor (a hand-sent "executed" message) and then stops with "No usable
+  prompt", before it loads the model.
 - **`bat_zoom_control.js`** — display-only zoom + pan for the on-node
   preview, so you can pull back and work on a crop or roto that extends past
   the frame edge. Purely a view transform; the backend only ever sees widget
@@ -505,6 +510,14 @@ duplicated per node:
   immune to the graph zoom; Nodes 1.0 CSS-transforms DOM widgets by the canvas
   scale, so a control working in raw pixels would drift as you zoom. Nine files
   in the pack still use a native range and would all benefit.
+  `makeFrameTimeline` is the same pattern shaped as a clip's frame bar (a 22 px
+  hit area round a thin track, a fill and a playhead), taken from the ML Farm
+  hub's preview player, which dropped a native range for the same reasons.
+  Frame f owns [f/n, (f+1)/n) of the bar and is read with `floor()`: `round()`
+  reads the right half of each cell as the next frame, so the head ran ahead
+  of the hand. While the bar is held, `set()` from outside is ignored, so a
+  slow preview catching up cannot pull the head back. Used by the SAM 3.1
+  Segmenter.
 - **`bat_blend_modes.js`** (with `bat_blend_modes.py`) — the W3C/Photoshop blend
   modes, separable and non-separable, as the single source for both sides. Two
   things in there look like mistakes and are not: the non-separable four use luma

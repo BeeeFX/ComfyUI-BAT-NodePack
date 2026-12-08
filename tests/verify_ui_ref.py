@@ -110,12 +110,13 @@ var api = {
     fetchApi(url) {
         const token = decodeURIComponent(url.split("/").pop());
         return new Promise((resolve) => __pending.push(() => resolve({
-            ok: token in __store,
+            ok: token in __store, status: token in __store ? 200 : 404,
             json: async () => __store[token],
         })));
     },
 };
-var console = { warn() {}, error() {}, log() {} };
+var __warned = [];
+var console = { warn(...a) { __warned.push(a.join(" ")); }, error() {}, log() {} };
 var queueMicrotask = (f) => { Promise.resolve().then(f); };   // browsers have it; quickjs does not
 function __flushOne(i) { const f = __pending.splice(i, 1)[0]; f && f(); }
 """
@@ -188,8 +189,10 @@ def test_js():
 
     ctx.eval("""got = []; node.onExecuted({ bat_ui: ["c".repeat(32)] }); __flushOne(0);""")
     settle()
-    check("a payload that is gone (server restart) is dropped quietly",
+    check("a payload that is gone (server restart) is dropped",
           ctx.eval("got.length") == 0)
+    check("... with a console warning saying why the preview is stale",
+          "expired" in ctx.eval("__warned.join('|')"), ctx.eval("__warned.join('|')"))
 
     ctx.eval("""
         var other = new Proto(); other.comfyClass = "KSampler"; other.graph = {};

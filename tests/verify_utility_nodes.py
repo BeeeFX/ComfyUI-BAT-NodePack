@@ -226,6 +226,12 @@ def test_lists(bl):
     check("ListIndex keeps the batch dimension", tuple(out.shape) == (1, 64, 64, 3),
           f"got {tuple(out.shape)} — t[i] would give (64, 64, 3)")
     check("ListLength of a batch is its frame count", L.length(batch) == (10,))
+    try:
+        sc = I.pick(torch.tensor(3.5), 0)[0]
+        check("ListIndex on a 0-dim tensor returns it (a batch of one)",
+              sc.dim() == 0 and float(sc) == 3.5)
+    except Exception as e:
+        check("ListIndex on a 0-dim tensor returns it (a batch of one)", False, repr(e))
     joined = B.join(torch.rand(3, 64, 64, 3), torch.rand(2, 64, 64, 3))[0]
     check("join concatenates along frames", tuple(joined.shape) == (5, 64, 64, 3))
     try:

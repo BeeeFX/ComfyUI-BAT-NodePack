@@ -828,7 +828,7 @@ function buildPreview(node) {
             const wd = W(name);
             if (!wd) continue;
             const orig = wd.callback;
-            wd.callback = function (v) { try { orig?.call(this, v); } catch (_) {} schedule(); };
+            wd.callback = function (v, ...rest) { try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); } schedule(); };
         }
     };
 

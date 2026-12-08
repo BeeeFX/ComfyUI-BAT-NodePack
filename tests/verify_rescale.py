@@ -481,6 +481,18 @@ def test_ringing_and_mask():
 # 5. The extension parses, registers, and keeps its hands off other nodes
 # ---------------------------------------------------------------------------
 
+def test_wheel_capture_mark():
+    """Nodes 2.0 hands every wheel to the graph unless the target is inside a
+    focused `[data-capture-wheel="true"]` element. The viewer focuses `root`
+    on pointerdown, so `root` must carry the mark, or the wheel zooms the graph
+    instead of the picture (it did until 2026-12-03). Source check: building
+    the viewer needs a DOM."""
+    src = open(os.path.join(PACK, "web", "bat_rescale.js"), encoding="utf-8").read()
+    check("the viewer root is marked data-capture-wheel",
+          'root.setAttribute("data-capture-wheel", "true")' in src)
+    check("... and it is the element a click focuses", "root.focus(" in src)
+
+
 def test_extension_loads():
     try:
         import quickjs           # noqa: F401
@@ -634,6 +646,7 @@ if __name__ == "__main__":
     test_preview_reference_and_memo()
     test_ringing_and_mask()
     test_legacy_ringing_restore()
+    test_wheel_capture_mark()
     test_extension_loads()
     print()
     if FAILURES:

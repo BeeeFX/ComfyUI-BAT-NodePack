@@ -16,7 +16,11 @@ import random
 import sys
 import types
 
-import quickjs
+try:
+    import quickjs
+except ImportError:
+    print("SKIP  quickjs not installed (pip install quickjs)")
+    sys.exit(0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.dirname(HERE)
@@ -104,6 +108,12 @@ check("sink wired to masks output", out["bat_sam31_track_0"] == {"class_type": "
 check("a 2-item widget value with a string tail is not a link", "1" in out and out["3"]["inputs"]["prompt_state"] == "[1, 2]")
 out = json.loads(ctx.eval(f"JSON.stringify(trimPrompt({json.dumps(prompt)}, ['6:7']))"))
 check("subgraph path id", sorted(out) == ["5", "6:7", "bat_sam31_track_0"], sorted(out))
+
+print("plate cache")
+save = src[src.index("function savePlate("):]
+save = save[:save.index("\n}\n")]
+check("the plate cache goes through the budgeted batCacheSet", "batCacheSet(plateKey(node)" in save
+      and "localStorage.setItem" not in save, save)
 
 print()
 print("All checks passed." if not FAILURES else f"{len(FAILURES)} FAILED: {FAILURES}")

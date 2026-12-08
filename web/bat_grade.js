@@ -153,7 +153,7 @@ function buildPreview(node) {
 
     const inspectBar = buildInspectBar({
         node,
-        storageKey: `bat_grade_view_${node?.id ?? "_"}`,
+        storageKey: () => batNodeCacheKey(app, "bat_grade_view", node),
         hasHdr: () => !!state.sourceHdr,
         onChange: () => schedule(),
     });
@@ -271,8 +271,8 @@ function buildPreview(node) {
             const w = W(name);
             if (!w) continue;
             const orig = w.callback;
-            w.callback = function (v) {
-                try { orig?.call(this, v); } catch (_) {}
+            w.callback = function (v, ...rest) {
+                try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
                 schedule();
             };
         }

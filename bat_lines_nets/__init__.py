@@ -85,7 +85,9 @@ def _patcher(net):
         return comfy.model_patcher.ModelPatcher(
             net, load_device=mm.get_torch_device(), offload_device=torch.device("cpu"))
     except Exception as exc:     # no ComfyUI, or an API change: run unmanaged
-        logger.debug("running %s without a ModelPatcher (%s)", type(net).__name__, exc)
+        # warning, not debug: unmanaged, the net stays on the CPU and Lines
+        # just gets very slow, with nothing else to say why.
+        logger.warning("running %s without a ModelPatcher (%s)", type(net).__name__, exc)
         return net
 
 

@@ -35,7 +35,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution } from "./bat_lifecycle.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 
 const NODE_TYPE = "Bat_VideoCombine";
@@ -48,7 +48,8 @@ const NODE_TYPE = "Bat_VideoCombine";
 // changes, swap the widgets shown below "format" to match. The widget *names*
 // equal the JSON keys, so ComfyUI's graphToPrompt serialises them straight into
 // the node's inputs, where the Python combine() picks them up via
-// **format_widget_kwargs — no extra plumbing needed.
+// **format_widget_kwargs. The executor only passes inputs the class declares,
+// so the Python's `optional` dict (_CodecWidgetInputs) answers for these names.
 //
 // `derived` widgets (e.g. ProRes pix_fmt) aren't shown; they're recomputed from
 // one or more visible widgets (profile, bit_depth, alpha) so the user can't pick
@@ -58,12 +59,20 @@ const NODE_TYPE = "Bat_VideoCombine";
 
 let _formatSpecsPromise = null;
 function getFormatSpecs() {
-    // Fetched once per session; the specs are static for a server run.
+    // Fetched once per session; the specs are static for a server run. A
+    // FAILED fetch is not cached: one miss (the page reconnecting during a
+    // server restart) used to leave every Video Combine without its codec
+    // widgets for the whole session, and saving then dropped their values
+    // from the workflow. The next node to ask retries instead.
     if (!_formatSpecsPromise) {
         _formatSpecsPromise = api.fetchApi("/bat/video/formats")
-            .then((r) => r.json())
+            .then((r) => {
+                if (r.ok === false) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+            })
             .catch((err) => {
                 console.error("[Bat_VideoCombine] could not load format specs:", err);
+                _formatSpecsPromise = null;
                 return {};
             });
     }
@@ -487,8 +496,11 @@ async function rebuildCodecWidgets(node, formatLabel, savedValues, opts) {
 
     // addCustomWidget doesn't resize the node (unlike addWidget, which calls
     // expandToFitContent), so force a re-layout to grow the node enough to draw
-    // the newly inserted rows.
-    relayoutNode(node);
+    // the newly inserted rows. On a workflow load keep the saved height: this
+    // runs after configure() has applied it, and computeSize() only knows the
+    // player's minimum, so a node the artist had dragged taller snapped back
+    // to its minimum on every open, undo and tab switch.
+    relayoutNode(node, !!opts?.keepHeight);
 }
 
 // Minimum on-canvas size for the node (matches the floor set in onNodeCreated
@@ -503,12 +515,13 @@ const MIN_NODE_H = 360;
 // the node to the player's size and left no room for the codec rows. We keep a
 // hard floor (MIN_NODE_*) so removing all codec widgets can't shrink the node
 // below a usable player, and grow-only on width to preserve a manual resize.
-function relayoutNode(node) {
+function relayoutNode(node, keepHeight) {
     try {
         if (typeof node.computeSize === "function") {
             const computed = node.computeSize();
             const w = Math.max(node.size?.[0] || 0, computed[0], MIN_NODE_W);
-            const h = Math.max(computed[1] || 0, MIN_NODE_H);
+            const h = Math.max(computed[1] || 0, MIN_NODE_H,
+                               keepHeight ? (node.size?.[1] || 0) : 0);
             if (typeof node.setSize === "function") node.setSize([w, h]);
             else node.size = [w, h];
         } else if (typeof node.expandToFitContent === "function") {
@@ -551,7 +564,9 @@ function wireFormatWidget(node, attempt) {
     // Initial build for a freshly-dropped node keeps the format's curated JSON
     // default (h264 at 8-bit, the sane review-copy setting) — "deepest" only
     // applies once the artist deliberately switches to another codec.
-    rebuildCodecWidgets(node, formatWidget.value);
+    // keepHeight: on a workflow load this resolves after configure() applied
+    // the saved size (the spec fetch is async), so it must not undo it either.
+    rebuildCodecWidgets(node, formatWidget.value, undefined, { keepHeight: true });
 }
 
 function fmtTime(secs) {
@@ -1379,8 +1394,14 @@ function buildPlayer(node) {
 
     // ── keyboard shortcuts ────────────────────────────────────────────
     root.addEventListener("keydown", (e) => {
-        // Don't steal keystrokes that belong to a text input inside us.
+        // Don't steal keystrokes that belong to a text input or a dropdown
+        // (speed, view) inside us.
         if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
+        // A focused transport button answers Space / Enter itself; acting here
+        // too pressed it twice, so after clicking Play, Space did nothing
+        // (play + pause). Same guard as bat_framehold.js.
+        if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
         // An <img> preview has no timeline to step or play; only fullscreen.
         if (state.imageMode && e.key !== "f" && e.key !== "F") return;
         let handled = true;
@@ -1819,7 +1840,7 @@ app.registerExtension({
                     // letting its default silently re-derive the pixel format.
                     inferSourcesFromDerived(def, savedByName);
                 }
-                rebuildCodecWidgets(this, formatWidget.value, savedByName);
+                rebuildCodecWidgets(this, formatWidget.value, savedByName, { keepHeight: true });
             });
             // Re-apply the last preview for this workflow+node. Deferred a tick
             // so the graph's identity (used in the cache key) is settled.

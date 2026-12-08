@@ -360,6 +360,13 @@ def _busy():
         import server
         return bool(server.PromptServer.instance.prompt_queue.currently_running)
     except Exception:
+        # Fails open (live clicks keep working), but say so once: if core ever
+        # renames this, the "no live inference during a job" guard is off.
+        if not getattr(_busy, "_warned", False):
+            _busy._warned = True
+            logging.getLogger("BAT").warning(
+                "[Bat SAM3.1] cannot read the prompt queue; live clicks are no "
+                "longer held off while a job runs", exc_info=True)
         return False
 
 

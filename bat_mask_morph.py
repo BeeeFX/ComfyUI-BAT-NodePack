@@ -273,7 +273,10 @@ def _run(mask: torch.Tensor, amount: int, shape: str, feather: float, grow: bool
         else:
             arr = _morph_torch(batch, amount, shape, grow).numpy()
     else:
-        arr = batch.numpy()
+        # A copy: _as_batch hands back the caller's own tensor when it is
+        # already float32/CPU/contiguous, so the in-place clip below would
+        # clip the upstream node's cached MASK, and the output would alias it.
+        arr = batch.numpy().copy()
     arr = _feather(arr, feather)
     np.clip(arr, 0.0, 1.0, out=arr)
     return (torch.from_numpy(np.ascontiguousarray(arr)),)
