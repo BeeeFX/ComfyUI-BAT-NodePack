@@ -160,6 +160,12 @@ def device_choices():
 # the precision upstream recommends. FP8 is deliberately never fetched — it
 # loads as fp16 anyway and its quantized path produced NaNs.
 
+#: Long edge of the frames SeC's tracker reads (Dec 2026). SAM2 resizes every
+#: frame to 1024 square and the MLLM / scene-change test work far below that,
+#: so writing full-resolution JPEGs (1-3 GB and tens of seconds for 4K x 300)
+#: bought nothing; masks are upsampled back to the clip's size.
+SAM_FRAME_MAX = 1024
+
 HF_REPO_ID = "VeryAladeen/Sec-4B"
 HF_DEFAULT_FILE = "SeC-4B-fp16.safetensors"
 HF_DEFAULT_SIZE_GB = 7.35
@@ -926,6 +932,19 @@ def parse_preview_mode(mode):
     return rgb, alpha
 
 
+def preview_output(frames, masks, mode, prompt, slot=1):
+    """The segmenters' `preview` IMAGE output: the overlay when something
+    reads it, else a 1x1 stub. The overlay is a second full batch (30 GB on
+    4K x 300); bat_prompt_hooks keys the cache on whether it's wired."""
+    try:
+        from .bat_prompt_hooks import output_wanted
+    except Exception:              # loaded outside the package (tests)
+        output_wanted = None
+    if output_wanted is not None and not output_wanted(prompt, slot):
+        return torch.zeros((1, 1, 1, 3), dtype=torch.float32)
+    return draw_mask_overlay(frames, masks, mode)
+
+
 def draw_mask_overlay(frames, masks, mode=MASK_PREVIEW_DEFAULT):
     """Composite ``masks`` over ``frames`` as a ComfyUI IMAGE batch.
 
@@ -1103,10 +1122,17 @@ def _collect(masks_tensor, seen, model, state, start_idx, max_frames, reverse,
         # One tracked object per node instance; use object_id + a second node
         # for a second object. logits[0] is [1, H, W]; peel leading axes rather
         # than squeeze(0), which is a no-op on a 1-row frame.
-        mask = (logits[0] > 0.0).cpu().float()
-        while mask.dim() > 2:
-            mask = mask[0]
-        masks_tensor[frame_idx] = mask
+        lg = logits[0].float()
+        while lg.dim() > 2:
+            lg = lg[0]
+        if tuple(lg.shape) != tuple(masks_tensor.shape[1:]):
+            # Tracked on reduced frames (SAM_FRAME_MAX): bring the logits up to
+            # the clip's size before thresholding, so the edge is interpolated
+            # rather than a blown-up staircase.
+            lg = torch.nn.functional.interpolate(
+                lg[None, None], size=tuple(masks_tensor.shape[1:]), mode="bilinear",
+                align_corners=False)[0, 0]
+        masks_tensor[frame_idx] = (lg > 0.0).cpu().float()
         seen.add(frame_idx)
 
 
@@ -1294,6 +1320,23 @@ def segment(
     points, labels, bbox_coords, mask_prompt = prompts
     num_frames, height, width = frames.shape[0], frames.shape[1], frames.shape[2]
 
+    # The tracker works on frames with a long edge of at most SAM_FRAME_MAX:
+    # prompts are scaled into that space, and masks come back up in _collect.
+    scale = min(1.0, SAM_FRAME_MAX / max(height, width))
+    work_w = max(1, round(width * scale)) if scale < 1.0 else width
+    work_h = max(1, round(height * scale)) if scale < 1.0 else height
+    if scale < 1.0:
+        fx, fy = work_w / width, work_h / height
+        if points is not None:
+            points = (np.asarray(points, dtype=np.float32) * np.array([fx, fy], dtype=np.float32))
+        if bbox_coords is not None:
+            bbox_coords = (np.asarray(bbox_coords, dtype=np.float32)
+                           * np.array([fx, fy, fx, fy], dtype=np.float32))
+        if mask_prompt is not None:
+            m = torch.from_numpy(np.asarray(mask_prompt, dtype=np.float32))[None, None]
+            mask_prompt = (torch.nn.functional.interpolate(
+                m, size=(work_h, work_w), mode="bilinear", align_corners=False)[0, 0] > 0.5).numpy()
+
     # propagate_in_video treats max_frame_num_to_track as "frames BEYOND
     # the start frame" (it iterates start..start+max inclusive), so -1 has
     # to become the full length, not length-1.
@@ -1312,7 +1355,10 @@ def segment(
 
     video_dir = None
     try:
-        video_dir = write_frames(iter_frames_pil(frames), on_frame=tick)
+        pil = iter_frames_pil(frames)
+        if scale < 1.0:
+            pil = (im.resize((work_w, work_h), Image.LANCZOS) for im in pil)
+        video_dir = write_frames(pil, on_frame=tick)
 
         try:
             offload_state_to_cpu = str(model.device) == "cpu"

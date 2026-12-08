@@ -282,6 +282,9 @@ class BatDespill:
             "optional": {
                 "plate": ("IMAGE", {"tooltip": "Optional original clip, for the viewer's Plate view."}),
             },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether premultiplied / comp are read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE")
@@ -300,7 +303,8 @@ class BatDespill:
         "foreground / premultiplied / spill removed / plate, with zoom to real pixels and hold-B "
         "to compare with no despill.")
 
-    def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None):
+    def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None,
+            prompt=None):
         if alpha.dim() == 4:
             alpha = alpha[..., 0]
         if alpha.dim() == 2:
@@ -314,22 +318,33 @@ class BatDespill:
         # The three outputs are allocated once and filled frame by frame.
         # Building per-frame lists and torch.stack-ing them held every frame
         # twice at the end: ~60 GB at 4K x 300 frames.
+        try:
+            from .bat_prompt_hooks import output_wanted
+            want_premult, want_comp = output_wanted(prompt, 1), output_wanted(prompt, 2)
+        except Exception:          # loaded outside the package (tests)
+            want_premult = want_comp = True
         clean = torch.empty(n, h, w, 3, dtype=torch.float32)
-        premult = torch.empty_like(clean)
-        comp = torch.empty_like(clean)
+        # Unread outputs are 1x1 stubs (bat_prompt_hooks keys the cache on it).
+        premult = torch.empty_like(clean) if want_premult else None
+        comp = torch.empty_like(clean) if want_comp else None
         bar = _interrupt.progress(n)
         for i in range(n):
             _interrupt.check()
             c = despill(fg[i].float(), despill_strength, screen)
             a = alpha[i].float()
             clean[i] = c
-            torch.mul(c, a.clamp(0.0, 1.0)[..., None], out=premult[i])
-            comp[i] = composite(c, a, background, linear)
+            if premult is not None:
+                torch.mul(c, a.clamp(0.0, 1.0)[..., None], out=premult[i])
+            if comp is not None:
+                comp[i] = composite(c, a, background, linear)
             bar.update(1)
         token = RUNS.register(foreground, alpha, plate, linear)
         ui = {"despill_token": [token], "w": [w], "h": [h],
               "frame_count": [n], "has_plate": [plate is not None]}
-        return {"ui": ui, "result": (clean, premult, comp)}
+        stub = torch.zeros(1, 1, 1, 3)
+        return {"ui": ui, "result": (clean,
+                                     premult if premult is not None else stub,
+                                     comp if comp is not None else stub)}
 
 
 try:

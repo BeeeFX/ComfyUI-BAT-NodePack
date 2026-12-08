@@ -115,8 +115,13 @@ def cleanup_weight(primary, secondary, distance):
 
 
 def merge_mattes(primary, secondary, threshold=0.5, fill_holes=16, edge_reach=12, strength=1.0,
-                 cleanup=0.0, cleanup_distance=12, on_frame=None):
-    """Merge two MASK batches -> (merged, added, removed, zone), each [T,H,W]."""
+                 cleanup=0.0, cleanup_distance=12, on_frame=None, want=(True, True, True)):
+    """Merge two MASK batches -> (merged, added, removed, zone), each [T,H,W].
+
+    ``want`` says which of added / removed / zone anything reads; the others
+    come back as 1x1 stubs (each is a full float batch: ~10 GB for the three
+    at 1080p x 300, and `removed` is always empty when cleanup is 0)."""
+    want_added, want_removed, want_zone = (bool(w) for w in want)
     p, s = _as_batch(primary), _as_batch(secondary)
     if p.shape[1:] != s.shape[1:]:
         raise ValueError(f"primary {tuple(p.shape[1:])} and secondary {tuple(s.shape[1:])} masks "
@@ -131,18 +136,23 @@ def merge_mattes(primary, secondary, threshold=0.5, fill_holes=16, edge_reach=12
                              f"same number, or one mask for the whole clip.")
     T = p.shape[0]
     merged = torch.empty(T, *p.shape[1:])
-    zone = torch.empty_like(merged)
+    zone = torch.empty_like(merged) if want_zone else None
     for t in range(T):
         pn = p[t].numpy()
-        z = trust_zone(pn, threshold, fill_holes, edge_reach)
-        zone[t] = torch.from_numpy(z)
+        z = torch.from_numpy(trust_zone(pn, threshold, fill_holes, edge_reach))
+        if zone is not None:
+            zone[t] = z
         keep = p[t]
         if cleanup > 0:
             keep = keep * (1.0 - float(cleanup) * torch.from_numpy(cleanup_weight(pn, s[t].numpy(), cleanup_distance)))
-        merged[t] = torch.maximum(keep, s[t] * zone[t] * float(strength))
+        merged[t] = torch.maximum(keep, s[t] * z * float(strength))
         if on_frame is not None:
             on_frame(t)
-    return merged, (merged - p).clamp(min=0.0), (p - merged).clamp(min=0.0), zone
+    stub = torch.zeros(1, 1, 1)
+    return (merged,
+            (merged - p).clamp(min=0.0) if want_added else stub,
+            (p - merged).clamp(min=0.0) if want_removed else stub,
+            zone if zone is not None else stub)
 
 
 class BatMergeMattes:
@@ -187,7 +197,10 @@ class BatMergeMattes:
                     "tooltip": "Cleanup only acts this far (px) or more from anything the secondary "
                                "calls subject. Larger keeps more wisps and removes less ghost.",
                 }),
-            }
+            },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node which debug outputs are read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("MASK", "MASK", "MASK", "MASK")
@@ -208,7 +221,7 @@ class BatMergeMattes:
         "elsewhere. Built for CorridorKey 2 (primary) + MEMatte (secondary).")
 
     def merge(self, primary, secondary, edge_reach, fill_holes, threshold, strength,
-              cleanup=0.0, cleanup_distance=12):
+              cleanup=0.0, cleanup_distance=12, prompt=None):
         import comfy.model_management as mm
         import comfy.utils
         pbar = comfy.utils.ProgressBar(int(_as_batch(primary).shape[0]))
@@ -217,5 +230,10 @@ class BatMergeMattes:
             mm.throw_exception_if_processing_interrupted()
             pbar.update(1)
 
+        try:
+            from .bat_prompt_hooks import output_wanted
+            want = tuple(output_wanted(prompt, slot) for slot in (1, 2, 3))
+        except Exception:          # loaded outside the package (tests)
+            want = (True, True, True)
         return merge_mattes(primary, secondary, threshold, fill_holes, edge_reach, strength,
-                            cleanup, cleanup_distance, on_frame)
+                            cleanup, cleanup_distance, on_frame, want)

@@ -61,6 +61,13 @@ loaded. Workflows saved with the Advanced node keep their own setting.
 loop's frame cache now keeps only frames near the current one plus the MLLM
 memory frames (`evict_frame_cache`); upstream evicted the smallest index, which
 going backward is the newest frame, so a backward pass kept every frame it
-decoded. The MLLM memory list keeps only the entries the loop reads.
+decoded. The MLLM memory list keeps only the entries the loop reads. Going
+backward, the scene-change test compares each frame with the one processed
+just before it (upstream used frame_idx - 1, the NEXT frame in that direction,
+so re-grounding fired a frame early and backward passes crossed cuts).
+
+**Frames for the tracker** are written at a long edge of at most 1024 px
+(`SAM_FRAME_MAX` in `bat_sec_runtime.py`): SAM2 resizes to 1024 anyway.
+Prompts are scaled in, mask logits are upsampled back to the clip's size.
 FP8 checkpoints load as FP16 — upstream removed FP8 quantization because it
 produced NaNs in the language model during scene-change detection.
