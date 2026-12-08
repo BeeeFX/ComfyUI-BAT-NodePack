@@ -688,6 +688,7 @@ python tests/verify_advanced_blend.py
 python tests/verify_exposure_bracket.py     # also: the OCIO config lookup
 python tests/verify_layered_images.py
 python tests/verify_rescale.py
+python tests/verify_web_modules_parse.py    # every web/**/*.js compiles as an ES module
 python tests/verify_easing.py               # editor curves, JS vs Python
 python tests/verify_lines_web.py            # 🦇 Lines' JS vs its Python
 python tests/verify_pose_web.py             # 🦇 Pose's JS vs its Python, viewer wiring
