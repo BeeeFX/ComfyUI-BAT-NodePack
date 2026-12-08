@@ -13,9 +13,11 @@ is actually in the file rather than something you have to spell correctly — se
 web/bat_exr_layers.js.
 """
 
+import fnmatch
 import json
 import logging
 import re
+import struct
 
 import torch
 
@@ -164,6 +166,63 @@ class BatExrLayer:
         return (image.contiguous(), mask.contiguous())
 
 
+def _manifest_ids(metadata, layer):
+    """{object name: id float} from a Loader `metadata` JSON, for `layer`.
+
+    Cryptomatte stores each matte's manifest in the EXR header as
+    ``cryptomatte/<key>/name`` (e.g. "CryptoObject") and
+    ``cryptomatte/<key>/manifest`` (JSON: name -> 8-hex-digit hash). The id in
+    the rank channels is that 32-bit hash reinterpreted as a float. A sequence's
+    metadata is a list of per-frame headers; the first one is used (the
+    manifest is per render, not per frame). Returns {} when there is none.
+    """
+    if not metadata:
+        return {}
+    try:
+        meta = json.loads(metadata) if isinstance(metadata, str) else metadata
+    except (TypeError, ValueError):
+        return {}
+    if isinstance(meta, list):
+        meta = meta[0] if meta else {}
+    attrs = {}
+    for sub in (meta or {}).get("subimages", []) or []:
+        attrs.update(sub.get("extra_attributes") or {})
+    base = re.sub(r"\d+$", "", layer or "")
+    for key, value in attrs.items():
+        m = re.match(r"cryptomatte/([^/]+)/name$", key)
+        if not m or str(value) not in (layer, base):
+            continue
+        raw = attrs.get(f"cryptomatte/{m.group(1)}/manifest")
+        try:
+            manifest = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except ValueError:
+            return {}
+        out = {}
+        for name, hexid in manifest.items():
+            try:
+                out[name] = struct.unpack(">f", bytes.fromhex(str(hexid).zfill(8)[-8:]))[0]
+            except (ValueError, struct.error):
+                continue
+        return out
+    return {}
+
+
+def _ids_by_name(names, manifest):
+    """(keep ids, drop ids) for a "car*, tree, -tree_03" style name list."""
+    keep, drop = set(), set()
+    for raw in (names or "").split(","):
+        pat = raw.strip()
+        if not pat:
+            continue
+        target = drop if pat.startswith("-") else keep
+        pat = pat.lstrip("-").strip()
+        hits = [n for n in manifest if fnmatch.fnmatchcase(n, pat)]
+        if not hits:
+            logger.warning("[Bat_Cryptomatte] no object called %r in the manifest", pat)
+        target.update(manifest[n] for n in hits)
+    return keep, drop
+
+
 class BatCryptomatteMatte:
     """Build a coverage mask from the cryptomatte IDs under some points."""
 
@@ -189,6 +248,27 @@ class BatCryptomatteMatte:
                     "default": "", "forceInput": True,
                     "tooltip": "Points on objects to DROP from the selection.",
                 }),
+                "pick_frame": ("INT", {
+                    "default": 0, "min": 0, "max": 100000, "step": 1,
+                    "tooltip": "The frame your points are read on (0 = the first). "
+                               "Set it to the frame you clicked on in the Points "
+                               "Editor, so an object that only appears later in "
+                               "the shot can be picked. The matte then follows "
+                               "that object on every frame.",
+                }),
+                "names": ("STRING", {
+                    "default": "",
+                    "tooltip": "Pick objects by name instead of (or as well as) "
+                               "clicking, like Nuke: comma-separated, * as a "
+                               "wildcard, - in front to leave one out, e.g. "
+                               "\"car*, -car_wheel\". Needs the manifest: wire "
+                               "🦇 Loader's metadata output into `metadata`.",
+                }),
+                "metadata": ("STRING", {
+                    "default": "", "forceInput": True,
+                    "tooltip": "🦇 Loader's metadata output. Only needed for "
+                               "`names`: it carries the cryptomatte manifest.",
+                }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -206,23 +286,24 @@ class BatCryptomatteMatte:
     FUNCTION = "get_matte"
 
     def get_matte(self, cryptomatte, layer_name, positive_coords="",
-                  negative_coords="", unique_id=None):
+                  negative_coords="", unique_id=None, pick_frame=0, names="",
+                  metadata=""):
         cryptomatte = cryptomatte or {}
-        names = list(cryptomatte.keys())
-        _publish_names(unique_id, names)
-        if not names:
+        layer_names_found = list(cryptomatte.keys())
+        _publish_names(unique_id, layer_names_found)
+        if not layer_names_found:
             raise ValueError("Bat_Cryptomatte: this EXR carries no layers.")
 
         name = (layer_name or "").strip()
         if name.startswith("crypto:"):
             name = name[len("crypto:"):]
         if not name:
-            name = names[0]
+            name = layer_names_found[0]
             logger.info("[Bat_Cryptomatte] no layer picked — using %r", name)
         if name not in cryptomatte:
             raise KeyError(
                 f"Bat_Cryptomatte: no layer named {name!r}. This file has: "
-                f"{', '.join(sorted(names))}")
+                f"{', '.join(sorted(layer_names_found))}")
 
         primary = cryptomatte[name]
         if not isinstance(primary, torch.Tensor) or primary.dim() != 4:
@@ -239,26 +320,39 @@ class BatCryptomatteMatte:
 
         positives = _parse_points(positive_coords, width, height)
         negatives = _parse_points(negative_coords, width, height)
-        if not positives:
+        name_keep, name_drop = set(), set()
+        if (names or "").strip():
+            manifest = _manifest_ids(metadata, name)
+            if not manifest:
+                raise ValueError(
+                    "Bat_Cryptomatte: `names` needs the cryptomatte manifest. Wire 🦇 "
+                    "Loader's metadata output into `metadata` (a manifest kept in a "
+                    "separate file is not read).")
+            name_keep, name_drop = _ids_by_name(names, manifest)
+        if not positives and not name_keep:
             # No selection yet: an empty mask plus the rank preview, so the
             # artist can see what they are clicking on before they click.
             return (self._preview(primary), mask)
 
-        # IDs are picked off the FIRST frame. A cryptomatte ID is stable for the
-        # life of an object, so reading it once and applying it to every frame
-        # is what makes the matte hold through a shot — re-picking per frame
-        # would instead follow whatever happened to be under the cursor.
+        # IDs are picked off ONE frame (pick_frame, the first by default). A
+        # cryptomatte ID is stable for the life of an object, so reading it once
+        # and applying it to every frame is what makes the matte hold through a
+        # shot — re-picking per frame would instead follow whatever happened to
+        # be under the cursor. Picking only frame 0 meant an object entering
+        # later could never be selected.
+        pf = max(0, min(int(pick_frame or 0), frames - 1))
+
         def ids_at(points):
             found = set()
             for x, y in points:
                 for ids, cov in pairs:
-                    ident = ids[0, y, x].item()
-                    cover = cov[0, y, x].item()
+                    ident = ids[pf, y, x].item()
+                    cover = cov[pf, y, x].item()
                     if ident != 0.0 and cover > 0.0:
                         found.add(ident)
             return found
 
-        target_ids = ids_at(positives) - ids_at(negatives)
+        target_ids = (ids_at(positives) | name_keep) - (ids_at(negatives) | name_drop)
         if not target_ids:
             logger.info("[Bat_Cryptomatte] no object IDs under those points "
                         "(clicked on empty background?) — the mask is empty")
