@@ -78,7 +78,7 @@ BIGMAX = 2 ** 31 - 1
 
 # Output slots, in RETURN_NAMES order:
 #   0 images  1 mask  2 audio  3 layers  4 layer names
-#   5 cryptomatte  6 metadata  7 resolved_path  8 frame_rate
+#   5 cryptomatte  6 metadata  7 resolved_path  8 frame_rate  9 first_frame
 _AUDIO_SLOT = 2
 # Everything built out of the EXR's extra channels. If nothing in the prompt
 # reads one of these, the file is read for its beauty channels alone.
@@ -95,6 +95,10 @@ IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "tga", "
 # fallback in 🦇 Video Loader so the two nodes agree; override it downstream if
 # the show is 25 or 30.
 SEQUENCE_FPS = 24.0
+
+# What a #### sequence with holes in its numbering does. "warn" is how every
+# sequence loaded before the option existed: the frames that exist, in order.
+MISSING_MODES = ("warn", "hold", "error")
 
 # Values of the `overscan` widget. See _plan_overscan.
 OVERSCAN_MODES = ("auto", "crop", "keep")
@@ -425,6 +429,90 @@ def _folder_images(path):
     )
 
 
+def _frame_ranges(nums):
+    """[1003, 1004, 1005, 1009] -> "1003-1005, 1009"."""
+    out, start, prev = [], None, None
+    for n in nums:
+        if start is None:
+            start = prev = n
+        elif n == prev + 1:
+            prev = n
+        else:
+            out.append(f"{start}-{prev}" if prev != start else str(start))
+            start = prev = n
+    if start is not None:
+        out.append(f"{start}-{prev}" if prev != start else str(start))
+    return ", ".join(out)
+
+
+def _sequence_frame_info(path, missing_frames="warn"):
+    """A #### pattern's (frame number, file) list, numbered from the pattern's
+    frame run, with its holes handled per `missing_frames` (see MISSING_MODES).
+    "hold" fills each missing number with the file before it, so the list is
+    dense and frame N of the sequence is always entry N - first."""
+    files = SequenceHandler.find_sequence_files(path)
+    if not files:
+        raise FileNotFoundError(f"Bat_Loader: no files match {path!r}")
+    frame_info = SequenceHandler.pattern_frame_numbers(path, files)
+    if not frame_info:
+        # A name the frame run can't parse: the old digit heuristic.
+        frame_info = SequenceHandler.extract_frame_numbers(files)
+    have = {n for n, _f in frame_info}
+    first, last = frame_info[0][0], frame_info[-1][0]
+    missing = [n for n in range(first, last + 1) if n not in have]
+    if not missing:
+        return frame_info
+    where = _frame_ranges(missing)
+    if missing_frames == "error":
+        raise ValueError(
+            f"Bat_Loader: {len(missing)} frame(s) missing from {path!r}: {where}. "
+            "Set missing_frames to `hold` to fill them with the frame before, "
+            "or `warn` to load the frames that exist.")
+    if missing_frames == "hold":
+        logger.warning("[Bat_Loader] %d missing frame(s) in %s held from the "
+                       "frame before: %s", len(missing), path, where)
+        by_num = dict(frame_info)
+        dense, held = [], None
+        for n in range(first, last + 1):
+            held = by_num.get(n, held)
+            dense.append((n, held))
+        return dense
+    logger.warning("[Bat_Loader] %d missing frame(s) in %s, loading the frames "
+                   "that exist: %s", len(missing), path, where)
+    return frame_info
+
+
+def _exr_header_fps(path):
+    """framesPerSecond from an EXR header (a rational: 24/1, 24000/1001), or
+    None when it has none or the file can't be opened."""
+    if not OIIO_AVAILABLE or not path:
+        return None
+    try:
+        import OpenImageIO as oiio
+        inp = oiio.ImageInput.open(path)
+        if inp is None:
+            return None
+        try:
+            val = inp.spec().getattribute("FramesPerSecond")
+        finally:
+            inp.close()
+    except Exception:
+        return None
+    try:
+        if isinstance(val, (tuple, list)) and len(val) == 2 and val[1]:
+            rate = float(val[0]) / float(val[1])
+        elif isinstance(val, str) and "/" in val:
+            num, den = val.split("/", 1)
+            rate = float(num) / float(den)
+        elif val is None:
+            return None
+        else:
+            rate = float(val)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    return rate if rate > 0 else None
+
+
 def _select(items, skip, nth, cap):
     """The skip / every-nth / cap window over an ordered frame list."""
     out = items[skip::nth]
@@ -592,6 +680,29 @@ class BatLoader:
                         "keep: always load the bounding box as written (a "
                         "sequence whose box moves will error).",
                 }),
+                # Appended after overscan, so saved widgets_values keep their
+                # slots; their defaults are how sequences always loaded.
+                "missing_frames": (list(MISSING_MODES), {
+                    "default": "warn",
+                    "tooltip":
+                        "A #### sequence with holes in its numbering (1001, "
+                        "1002, 1005...).\n"
+                        "warn: load the frames that exist, one after another, "
+                        "and log which are missing (the node face shows "
+                        "\"N missing\").\n"
+                        "hold: fill each hole with the frame before it, so the "
+                        "batch keeps the sequence's timing (frame 1005 stays "
+                        "the 5th frame after 1001).\n"
+                        "error: stop with the list of missing frames.",
+                }),
+                "fps": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 1000.0, "step": 0.001,
+                    "tooltip":
+                        "Frame rate of a sequence or still, sent out on "
+                        "frame_rate. 0 = from the EXR header "
+                        f"(framesPerSecond) when it has one, else {SEQUENCE_FPS:g}. "
+                        "A movie always reports its own rate.",
+                }),
             },
             "hidden": {
                 # Used only to see which outputs are wired — see _consumes_slots.
@@ -601,9 +712,10 @@ class BatLoader:
         }
 
     RETURN_TYPES = ("IMAGE", "MASK", "AUDIO", "LAYERS", "STRING",
-                    "CRYPTOMATTE", "STRING", "STRING", "FLOAT")
+                    "CRYPTOMATTE", "STRING", "STRING", "FLOAT", "INT")
     RETURN_NAMES = ("images", "mask", "audio", "layers", "layer names",
-                    "cryptomatte", "metadata", "resolved_path", "frame_rate")
+                    "cryptomatte", "metadata", "resolved_path", "frame_rate",
+                    "first_frame")
     OUTPUT_TOOLTIPS = (
         "The loaded frames.",
         "The alpha channel as 1-alpha, so a fully opaque source gives an empty "
@@ -619,8 +731,11 @@ class BatLoader:
         "frame.",
         "The path actually read, after quote-stripping and sequence expansion.",
         "Frames per second of the LOADED batch — a movie's source rate divided "
-        f"by select_every_nth. A still sequence has no rate on disk, so it "
-        f"reports {SEQUENCE_FPS:g}.",
+        "by select_every_nth. A sequence reports `fps`, else its EXR header's "
+        f"framesPerSecond, else {SEQUENCE_FPS:g}.",
+        "The frame number of the first loaded frame: a sequence's own number "
+        "(1001 for render.1001.exr, after skip_first_frames), else the index "
+        "of the first frame loaded (skip_first_frames).",
     )
     CATEGORY = "BAT/Loader"
     DESCRIPTION = (
@@ -635,7 +750,8 @@ class BatLoader:
     # ── dispatch ────────────────────────────────────────────────────────────
 
     def load(self, path, frame_load_cap=0, skip_first_frames=0,
-             select_every_nth=1, overscan="auto", unique_id=None, prompt=None):
+             select_every_nth=1, overscan="auto", missing_frames="warn", fps=0.0,
+             unique_id=None, prompt=None):
         # INPUT_TYPES constrains the WIDGET, not an API submit or an input
         # converted from a widget. Hold the floors here, where every route in
         # has to pass: select_every_nth lands in a `frames[skip::nth]` slice, so
@@ -649,6 +765,13 @@ class BatLoader:
                                "'auto'", overscan)
             overscan = "auto"
 
+        if missing_frames not in MISSING_MODES:
+            missing_frames = "warn"
+        try:
+            fps = max(0.0, float(fps or 0.0))
+        except (TypeError, ValueError):
+            fps = 0.0
+
         resolved_path = _strip_path(path or "")
         if not resolved_path:
             raise ValueError("Bat_Loader: the path is empty.")
@@ -657,6 +780,11 @@ class BatLoader:
         if not is_sequence and not os.path.exists(resolved_path):
             raise FileNotFoundError(
                 f"Bat_Loader: path does not exist: {resolved_path!r}")
+        # The sequence's (number, file) list, listed once here: missing frames
+        # are found (and held) before skip / every-nth / cap cut it, and the
+        # first loaded frame's number comes out on first_frame.
+        frame_info = (_sequence_frame_info(resolved_path, missing_frames)
+                      if is_sequence else None)
 
         is_exr = resolved_path.lower().endswith(".exr")
         # A folder of EXRs takes the EXR path too. It used to go through the
@@ -683,7 +811,8 @@ class BatLoader:
                             "the beauty channels only")
             out = self._load_exr(resolved_path, frame_load_cap, skip_first_frames,
                                  select_every_nth, is_sequence, want_layers,
-                                 overscan, folder_files=folder_files)
+                                 overscan, folder_files=folder_files,
+                                 frame_info=frame_info)
         elif not is_sequence and _is_video(resolved_path) and os.path.isfile(resolved_path):
             out = self._load_video(resolved_path, frame_load_cap,
                                    skip_first_frames, select_every_nth,
@@ -691,11 +820,24 @@ class BatLoader:
         else:
             out = self._load_standard(resolved_path, frame_load_cap,
                                       skip_first_frames, select_every_nth,
-                                      is_sequence)
+                                      is_sequence, frame_info=frame_info)
 
-        images, mask, audio, layers, layer_names, crypto, metadata, fps = out
+        images, mask, audio, layers, layer_names, crypto, metadata, frame_rate = out
+        is_movie = not is_sequence and _is_video(resolved_path)
+        if not is_movie:
+            if fps > 0:
+                frame_rate = fps
+            elif is_exr:
+                first_file = (frame_info[0][1] if frame_info else
+                              folder_files[0] if folder_files else resolved_path)
+                frame_rate = _exr_header_fps(first_file) or frame_rate
+        if frame_info:
+            first_frame = _select(frame_info, skip_first_frames, select_every_nth,
+                                  frame_load_cap)[0][0]
+        else:
+            first_frame = skip_first_frames
         result = (images, mask, audio, layers, layer_names, crypto, metadata,
-                  resolved_path, fps)
+                  resolved_path, float(frame_rate), int(first_frame))
 
         # Node-face thumbnail. Sampled from the middle of the batch so a
         # sequence shows something representative rather than always frame one.
@@ -715,7 +857,7 @@ class BatLoader:
 
     def _load_exr(self, path, frame_load_cap, skip_first_frames,
                   select_every_nth, is_sequence, want_layers, overscan,
-                  folder_files=None):
+                  folder_files=None, frame_info=None):
         if not is_sequence and folder_files is None:
             # One frame can't be ragged, so `auto` has nothing to compare
             # against and loads the file as written, same as `keep`; only an
@@ -734,11 +876,8 @@ class BatLoader:
             # Same order and numbering the other image folders get: sorted
             # names, frames counted from 0.
             frame_info = list(enumerate(folder_files))
-        else:
-            files = SequenceHandler.find_sequence_files(path)
-            if not files:
-                raise FileNotFoundError(f"Bat_Loader: no files match {path!r}")
-            frame_info = SequenceHandler.extract_frame_numbers(files)
+        elif frame_info is None:
+            frame_info = _sequence_frame_info(path, "warn")
         selected_frames = _select(frame_info, skip_first_frames,
                                   select_every_nth, frame_load_cap)
         if not selected_frames:
@@ -922,12 +1061,10 @@ class BatLoader:
     # ── stills, directories and non-EXR sequences ───────────────────────────
 
     def _load_standard(self, path, frame_load_cap, skip_first_frames,
-                       select_every_nth, is_sequence):
+                       select_every_nth, is_sequence, frame_info=None):
         if is_sequence:
-            all_files = SequenceHandler.find_sequence_files(path)
-            if not all_files:
-                raise FileNotFoundError(f"Bat_Loader: no files match {path!r}")
-            frame_info = SequenceHandler.extract_frame_numbers(all_files)
+            if frame_info is None:
+                frame_info = _sequence_frame_info(path, "warn")
             selected = _select(frame_info, skip_first_frames,
                                select_every_nth, frame_load_cap)
             if not selected:
@@ -1169,9 +1306,14 @@ def _scan_path(path):
         is_exr = path.lower().endswith(".exr")
         out["kind"] = "EXR sequence" if is_exr else "sequence"
         if count:
-            first = SequenceHandler.find_sequence_files(path)[:1]
-            if first:
-                _describe_frame(first[0], out)
+            files = SequenceHandler.find_sequence_files(path)
+            if files:
+                _describe_frame(files[0], out)
+                # The range and its holes, for "1001–1100 · 3 missing".
+                nums = [n for n, _f in SequenceHandler.pattern_frame_numbers(path, files)]
+                if nums:
+                    out["first"], out["last"] = nums[0], nums[-1]
+                    out["missing"] = max(0, nums[-1] - nums[0] + 1 - len(nums))
         return out
 
     if not os.path.exists(path):

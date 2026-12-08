@@ -73,13 +73,19 @@ function summarise(info) {
     const bits = [];
     if (info.kind) bits.push(info.kind);
     if (info.frames > 0) bits.push(`${info.frames} frame${info.frames === 1 ? "" : "s"}`);
+    // A sequence's own numbers, and its holes (see the missing_frames widget).
+    if (info.pattern && Number.isFinite(info.first) && Number.isFinite(info.last)) {
+        bits.push(info.first === info.last ? `${info.first}` : `${info.first}–${info.last}`);
+    }
+    if (info.missing > 0) bits.push(`${info.missing} missing`);
     if (info.width && info.height) bits.push(`${info.width}x${info.height}`);
     if (info.layers > 0) bits.push(`${info.layers} layer${info.layers === 1 ? "" : "s"}`);
     if (info.has_audio) bits.push("audio");
     // A #### pattern that matched nothing is the failure this line exists to
     // catch, so it is coloured like an error even though the route said ok.
     const bad = !!info.pattern && !info.frames;
-    return [bits.join(" · ") || "—", bad ? "#d98a8a" : "#8a93a0"];
+    // Holes are a warning, not a failure: amber.
+    return [bits.join(" · ") || "—", bad ? "#d98a8a" : info.missing > 0 ? "#e0b060" : "#8a93a0"];
 }
 
 app.registerExtension({
@@ -134,12 +140,27 @@ app.registerExtension({
             const [text, colour] = summarise(this._batScan);
             if (!text) return r;
             ctx.save();
+            // Left-aligned in the output rows just above the path field: the
+            // Loader has no inputs, so that side is free, whereas right-aligned
+            // it sat on the last output's label. Too long for the space left of
+            // the labels, it wraps at its " · " parts onto the rows above.
+            ctx.font = "12px sans-serif";
+            const labelW = Math.max(0, ...(this.outputs || []).map((o) => ctx.measureText(o.label || o.name || "").width));
             ctx.font = "10px monospace";
+            const maxW = Math.max(60, this.size[0] - 28 - labelW - 16);
+            const lines = [];
+            for (const part of text.split(" · ")) {
+                const last = lines.length ? lines[lines.length - 1] : null;
+                if (last !== null && ctx.measureText(`${last} · ${part}`).width <= maxW) {
+                    lines[lines.length - 1] = `${last} · ${part}`;
+                } else {
+                    lines.push(part);
+                }
+            }
             ctx.fillStyle = colour;
-            ctx.textAlign = "right";
-            // Just above the path row, right-aligned, so it never collides with
-            // the widget's own label or its value.
-            ctx.fillText(text, this.size[0] - 14, pathW.last_y - 3);
+            ctx.textAlign = "left";
+            const rowH = globalThis.LiteGraph?.NODE_SLOT_HEIGHT || 20;
+            lines.reverse().forEach((line, i) => ctx.fillText(line, 14, pathW.last_y - 6 - i * rowH));
             ctx.restore();
             return r;
         };
