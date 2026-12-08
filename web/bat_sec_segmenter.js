@@ -155,6 +155,12 @@ class BatSecPointsEditor extends BatPointsEditor {
     // the moment any point lands on it, so an untouched default point silently
     // replaced a wired input_mask with "whatever is in the middle".
     get seedDefaultPoint() { return false; }
+
+    // Same kind of placeholder as 🦇 SAM 3.1's: a big empty box said nothing.
+    get emptyHint() {
+        return ["No picture yet",
+                "Run once (or connect a clip) to load it, then Shift+click the object"];
+    }
 }
 
 // ── background updating ─────────────────────────────────────────────────────

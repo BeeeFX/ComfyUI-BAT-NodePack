@@ -380,7 +380,7 @@ function buildViewer(node) {
 
     const badge = document.createElement("div");
     badge.style.cssText = `
-        position:absolute; right:109px; top:4px; padding:1px 5px; border-radius:3px;
+        position:absolute; left:6px; top:6px; padding:1px 5px; border-radius:3px;
         background:#000a; pointer-events:none; letter-spacing:0.04em;
     `;
 
@@ -1034,7 +1034,9 @@ function buildViewer(node) {
 
         let text = "", colour = "#8c8";
         if (state.error) { text = state.error; colour = "#d88"; }
-        else if (!state.token) { text = "run once"; colour = "#cc8"; }
+        // Nothing run yet: the centred hint already says so, and a second
+        // "run once" squeezed against the Fullscreen button read as clutter.
+        else if (!state.token) { text = ""; }
         else if (wrongFrame) { text = `frame ${shown} → ${currentFrame()}…`; colour = "#cc8"; }
         else if (projected) { text = "view draft"; colour = "#cc8"; }
         else if (state.inflight) { text = state.pair ? "refreshing" : "rendering"; colour = "#cc8"; }

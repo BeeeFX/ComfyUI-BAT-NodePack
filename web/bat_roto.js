@@ -318,7 +318,7 @@ function buildEditor(node) {
 
     const hint = document.createElement("div");
     hint.style.cssText = `
-        position:absolute; left:8px; top:6px; font:11px monospace;
+        position:absolute; left:8px; right:112px; top:6px; font:11px monospace;
         color:#9aa; pointer-events:none; text-shadow:0 1px 2px #000;
     `;
     hint.textContent = "Run once to load the image. Then click to add roto points.";

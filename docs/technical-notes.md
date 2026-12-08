@@ -129,7 +129,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 | Display name                  | Category       | What it does |
 |-------------------------------|----------------|---|
 | 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. A box with no points is a valid prompt (SAM takes it); only an empty canvas stops the run. |
-| 🦇 **BAT Frame Picker**       | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
+| 🦇 **Frame Picker**           | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
 | 🦇 **Filename Prefix**        | `BAT/io`       | Builds output filename prefixes from workflow context, for consistent naming across a render. |
 
 ### Workflow / graph tools
@@ -934,7 +934,7 @@ the ones that would corrupt a graph if they regressed.
 **🦇 VRI Frame Picker** (`Bat_VriPicker`) has been removed. It was tied to
 VRI (Volt Resource Identifier) pipeline paths, which meant nothing outside
 our studio setup; that version now lives in the internal ETC suite. The
-replacement here is **🦇 BAT Frame Picker** (`Bat_FramePicker`) — same
+replacement here is **🦇 Frame Picker** (`Bat_FramePicker`) — same
 contact-sheet UI, but driven by an ordinary filesystem path or `####`
 sequence pattern, so it works on any machine.
 
