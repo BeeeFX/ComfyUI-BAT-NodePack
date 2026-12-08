@@ -114,14 +114,19 @@ export function buildChannelPanel({ read, write }) {
         chips[key] = [b, color];
         row1.appendChild(b);
     }
-    const satLabel = document.createElement("span"); satLabel.textContent = "sat"; satLabel.style.marginLeft = "auto";
-    const sat = document.createElement("input"); sat.type = "range"; sat.min = "0"; sat.max = "2"; sat.step = "0.01"; sat.style.width = "80px";
+    const satLabel = document.createElement("span"); satLabel.textContent = "sat";
+    const sat = document.createElement("input"); sat.type = "range"; sat.min = "0"; sat.max = "2"; sat.step = "0.01"; sat.style.cssText = "width:80px;flex:0 1 80px;min-width:30px;";
     sat.title = "Saturation of the graded result: 0 = grey, 1 = unchanged, 2 = doubled";
     const satVal = document.createElement("span"); satVal.style.cssText = "width:3.2em;text-align:right;font-family:monospace;";
     const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "reset";
     reset.title = "Clear every channel trim and the saturation";
     reset.style.cssText = chipStyle(false);
-    row1.append(satLabel, sat, satVal, reset);
+    // Label, slider and value wrap as one group, so in a narrow panel (Animated
+    // Grade's sidebar) "sat" stays beside its slider instead of on another line.
+    const satGroup = document.createElement("span");
+    satGroup.style.cssText = "display:inline-flex;align-items:center;gap:4px;margin-left:auto;white-space:nowrap;min-width:0;max-width:100%;";
+    satGroup.append(satLabel, sat, satVal, reset);
+    row1.append(satGroup);
 
     // gamma is a ratio, so its slider is log2: 0.25 .. 4 with 1.0 in the
     // middle, like the others' neutral (a linear 0.2 .. 3 put 1.0 at 29%).

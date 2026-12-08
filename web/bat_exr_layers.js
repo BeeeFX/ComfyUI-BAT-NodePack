@@ -108,6 +108,30 @@ function pickLayer(node, event) {
     });
 }
 
+/**
+ * The canvas draws a single-line STRING without its `placeholder` (the
+ * frontend only gives it to multiline textareas), so an empty `names` field
+ * gave no hint of its syntax. Show the placeholder as the displayed value
+ * while the field is empty. Display only: `value` stays "" and is what gets
+ * saved, edited and sent to the server.
+ */
+function showPlaceholders(node, nodeData) {
+    const specs = { ...(nodeData?.input?.required || {}), ...(nodeData?.input?.optional || {}) };
+    for (const w of node.widgets || []) {
+        const opts = specs[w.name]?.[1];
+        if (w.type !== "text" || !opts?.placeholder || opts.multiline) continue;
+        const hint = `e.g. ${opts.placeholder}`;
+        Object.defineProperty(w, "_displayValue", {
+            configurable: true,
+            get() {
+                if (this.computedDisabled) return "";
+                const v = this.value == null ? "" : String(this.value);
+                return v || hint;
+            },
+        });
+    }
+}
+
 app.registerExtension({
     name: "BAT.ExrLayers",
 
@@ -140,6 +164,7 @@ app.registerExtension({
             const btn = this.addWidget("button", "Pick layer…", null,
                                        (_v, _c, _n, _pos, event) => pickLayer(node, event));
             btn.serialize = false;
+            showPlaceholders(this, nodeData);
             return r;
         };
 

@@ -518,6 +518,23 @@ def test_animated_channels(bg, bag, ctx):
     check("JS preview pixels == render (channel trims + saturation, mid-ease)", worst < 1e-5, f"{worst:.2e}")
 
 
+def test_gamma_slider(ctx):
+    print("\nanimated grade master gamma slider")
+    if ctx is None:
+        print("  skip  (pip install quickjs)")
+        return
+    anim_js = open(os.path.join(PACK, "web", "bat_animated_grade.js"), encoding="utf-8").read()
+    d = re.search(r'\{ name: "gamma", min: -1.*?\},\n', anim_js, re.S).group(0).rstrip(",\n")
+    ctx.eval(f"var GD = {d};")
+    ends = json.loads(ctx.eval("JSON.stringify([GD.toSlider(0.01), GD.toSlider(1), GD.toSlider(4)])"))
+    check("1.0 sits in the middle, 0.01 and 4 at the ends", ends == [-1, 0, 1], str(ends))
+    worst = 0.0
+    for g in (0.01, 0.05, 0.25, 0.5, 0.8, 1.0, 1.3, 2.2, 4.0):
+        back = ctx.eval(f"GD.fromSlider(GD.toSlider({g}))")
+        worst = max(worst, abs(back - g))
+    check("stored gamma survives slider -> value (3 decimals)", worst < 1e-3, f"{worst:.2e}")
+
+
 def test_lanczos(bu):
     print("\nuncrop lanczos")
     torch.manual_seed(4)
@@ -627,6 +644,7 @@ def main():
     ctx = test_lift_mode(bg, bag)
     test_easing(bg, bag, ctx)
     test_animated_channels(bg, bag, ctx)
+    test_gamma_slider(ctx)
     test_lanczos(bu)
     test_sidecar(bc, bg)
     test_round2_js_sources()

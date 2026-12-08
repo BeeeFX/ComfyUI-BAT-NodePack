@@ -538,7 +538,12 @@ function buildEditor(node) {
         { name: "gain",       min: -4, max: 4, step: 0.001 },
         { name: "multiply",   min: 0,  max: 4, step: 0.001 },
         { name: "offset",     min: -1, max: 1, step: 0.001 },
-        { name: "gamma",      min: 0.01, max: 4, step: 0.001 },
+        // gamma is a ratio: the slider is log-scaled with 1.0 in the middle
+        // (the lower half covers 0.01..1, the upper 1..4, so the whole range
+        // stays reachable). Only the slider maps; the key stores gamma itself.
+        { name: "gamma", min: -1, max: 1, step: 0.001,
+          toSlider: (v) => (v >= 1 ? Math.log2(v) / 2 : -Math.log2(Math.max(v, 0.01)) / Math.log2(0.01)),
+          fromSlider: (x) => Math.round((x >= 0 ? 2 ** (2 * x) : 0.01 ** -x) * 1000) / 1000 },
     ];
     const sliderRefs = {};
     function buildSidebar() {
@@ -573,17 +578,18 @@ function buildEditor(node) {
             sl.addEventListener("click",       (ev) => ev.stopPropagation());
             const refresh = () => {
                 const p = resolveGradeAtFrame(state.currentFrame);
-                sl.value = String(p[d.name]);
+                sl.value = String(d.toSlider ? d.toSlider(+p[d.name]) : p[d.name]);
                 val.textContent = Number(p[d.name]).toFixed(3);
             };
             refresh();
             sl.oninput = () => {
-                val.textContent = Number(sl.value).toFixed(3);
+                const v = d.fromSlider ? d.fromSlider(parseFloat(sl.value)) : parseFloat(sl.value);
+                val.textContent = v.toFixed(3);
                 // Mutate the editable keyframe live so the canvas
                 // preview updates immediately. History recorded once
                 // per slider release (onchange).
                 const kf = editableKeyframe();
-                kf[d.name] = parseFloat(sl.value);
+                kf[d.name] = v;
                 persist();
                 schedulePaint();
             };
