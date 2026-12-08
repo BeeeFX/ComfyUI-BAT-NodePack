@@ -69,6 +69,8 @@ def load_js():
     ctx.eval("function _parse(s, n){ var r = parseFrameSpec(s, n);"
              "return JSON.stringify(r.error ? {e:r.error} : {l:r.list}); }")
     ctx.eval("function _anchor(t, n){ return JSON.stringify(tokenStart(t, n)); }")
+    ctx.eval("function _hold(s, n, h){ var r = parseFrameSpec(s, n);"
+             "return JSON.stringify(applyHold(r.list, h, n)); }")
     return ctx
 
 
@@ -81,6 +83,13 @@ CASES = [
     ("2", 3), ("-2", 3), ("-3--1", 3),
     # malformed — both sides must refuse, not guess
     ("5-", 50), ("--1", 50), ("abc", 50), ("1.5", 50), ("1-2-3", 50), ("1 2", 50),
+]
+
+
+# hold_length: the output after parsing, on both sides.
+HOLD_CASES = [
+    ("5", 10, 0), ("5", 10, -1), ("5", 10, 4), ("2-4", 10, 6), ("2-4", 10, 2),
+    ("2-4", 10, -1), ("", 6, 0), ("", 6, -1), ("", 6, 3), ("", 6, 9), ("0, 3", 1, 5),
 ]
 
 
@@ -116,6 +125,16 @@ def main():
             print(f"ok  {spec!r:16} n={n:<4} -> {shown}")
 
     print(f"\n{len(CASES) - failures}/{len(CASES)} parser cases agree")
+
+    hold_bad = 0
+    for spec, n, h in HOLD_CASES:
+        want = py._apply_hold(py._parse_frames(spec, n), h, n)
+        got = json.loads(ctx.eval(f"_hold({json.dumps(spec)}, {n}, {h})"))
+        if want != got:
+            hold_bad += 1
+            print(f"MISMATCH  hold spec={spec!r} n={n} hold={h}\n   python={want}\n   js    ={got}")
+    print(f"{len(HOLD_CASES) - hold_bad}/{len(HOLD_CASES)} hold_length cases agree")
+    failures += hold_bad
 
     for tok, n, want in ANCHOR_CASES:
         got = json.loads(ctx.eval(f"_anchor({json.dumps(tok)}, {n})"))

@@ -70,6 +70,15 @@ def test_framehold():
     except Exception as e:
         check("an empty batch passes through", False, f"{type(e).__name__}: {e}")
 
+    clip = torch.arange(10, dtype=torch.float32)[:, None, None, None].expand(10, 4, 4, 3).clone()
+    first = lambda r: [int(v) for v in r[0][:, 0, 0, 0].tolist()]
+    r = fh.BatFramehold().run(clip, "5", hold_length=-1)["result"]
+    check("hold_length -1: frame 5 frozen for the clip's length", first(r) == [5] * 10 and r[1] == 10, first(r))
+    r = fh.BatFramehold().run(clip, "2-4", hold_length=6)["result"]
+    check("hold_length 6: the last picked frame fills", first(r) == [2, 3, 4, 4, 4, 4], first(r))
+    r = fh.BatFramehold().run(clip, "2-4")["result"]
+    check("hold_length left at 0: the selection, as before", first(r) == [2, 3, 4], first(r))
+
 
 def test_lists():
     print("\nList nodes on a LATENT")

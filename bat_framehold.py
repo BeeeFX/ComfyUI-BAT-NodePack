@@ -269,6 +269,26 @@ def _build_preview(node_id, images) -> dict:
     }
 
 
+def _apply_hold(idxs, hold_length, n):
+    """Stretch or cut the selection to `hold_length` frames.
+
+    0 = the selection as it is; -1 = the input batch's length; N > 0 = exactly
+    N. Longer than the selection holds its LAST frame; shorter cuts it. An
+    empty selection means the whole batch. Mirrored by applyHold() in
+    web/bat_framehold.js (tools/test_framehold_parity.py checks both).
+    """
+    hold = int(hold_length or 0)
+    if hold == 0:
+        return idxs
+    base = idxs if idxs else list(range(n))
+    length = n if hold < 0 else hold
+    if not base or length <= 0:
+        return base
+    if length <= len(base):
+        return base[:length]
+    return base + [base[-1]] * (length - len(base))
+
+
 class BatFramehold:
     """Pick / reorder frames of an IMAGE batch by an index spec string."""
 
@@ -313,6 +333,19 @@ class BatFramehold:
                     ),
                 }),
             },
+            "optional": {
+                "hold_length": ("INT", {
+                    "default": 0, "min": -1, "max": 100000, "step": 1,
+                    "tooltip": (
+                        "Make the output this many frames long.\n"
+                        "0 = just the frames you picked (the default).\n"
+                        "-1 = as long as the input batch: `frames` = 5 with "
+                        "hold_length -1 is a freeze frame of frame 5 for the whole clip.\n"
+                        "A number = exactly that many frames: the last picked "
+                        "frame is held to fill, or the selection is cut short."
+                    ),
+                }),
+            },
             # Keys the preview strip to this node instance. Hidden inputs don't
             # appear in the graph and don't disturb existing workflows.
             "hidden": {"unique_id": "UNIQUE_ID"},
@@ -330,7 +363,7 @@ class BatFramehold:
         "input batch, Enter sets the hold, A adds the frame to the selection."
     )
 
-    def run(self, images, frames, unique_id=None):
+    def run(self, images, frames, unique_id=None, hold_length=0):
         n = images.shape[0]
         if n == 0:
             # Every index resolved to -1 and index_select failed: an empty
@@ -348,10 +381,11 @@ class BatFramehold:
                                "node still ran, the scrubber just stays empty.", exc)
                 ui = {}
 
-        if not idxs:
+        if not idxs and not int(hold_length or 0):
             logger.warning("Bat_Framehold: no valid frames parsed from %r; "
                            "passing the batch through unchanged.", frames)
             return {"ui": ui, "result": (images, int(n))}
+        idxs = _apply_hold(idxs, hold_length, n)
         index = torch.tensor(idxs, dtype=torch.long, device=images.device)
         picked = images.index_select(0, index)
         return {"ui": ui, "result": (picked, int(picked.shape[0]))}
