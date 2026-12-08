@@ -88,10 +88,12 @@ def main():
     """)
     check("pinned widget reports min === max",
           json.loads(ctx.eval("size()")),
-          {"minHeight": 240, "maxHeight": 240, "minWidth": 300})
+          # The row the widget asks for is the editor's height + its margin top
+          # and bottom (2 x 10): the frontend gives the element row - 2 x margin.
+          {"minHeight": 260, "maxHeight": 260, "minWidth": 300})
     check("...and publishes both CSS vars",
           json.loads(ctx.eval("JSON.stringify(el._props)")),
-          {"--comfy-widget-min-height": "240px", "--comfy-widget-max-height": "240px"})
+          {"--comfy-widget-min-height": "260px", "--comfy-widget-max-height": "260px"})
 
     # ── growable, no explicit cap ───────────────────────────────────────
     ctx.eval("""
@@ -99,7 +101,7 @@ def main():
         var w2 = addBatDOMWidget(node2, "b", "b", el2, { height: 200, growable: true });
     """)
     check("growable with no cap falls back to GROW_FACTOR, not infinity",
-          json.loads(ctx.eval("JSON.stringify(w2.computeLayoutSize())"))["maxHeight"], 600)
+          json.loads(ctx.eval("JSON.stringify(w2.computeLayoutSize())"))["maxHeight"], 620)
 
     # ── growable, numeric cap (every existing caller's shape) ───────────
     ctx.eval("""
@@ -108,7 +110,7 @@ def main():
                                  { height: 200, growable: true, maxHeight: 450 });
     """)
     check("a numeric maxHeight is still honoured",
-          json.loads(ctx.eval("JSON.stringify(w3.computeLayoutSize())"))["maxHeight"], 450)
+          json.loads(ctx.eval("JSON.stringify(w3.computeLayoutSize())"))["maxHeight"], 470)
 
     # ── growable, callable cap + callable height (the collapse case) ────
     ctx.eval("""
@@ -122,11 +124,11 @@ def main():
     """)
     check("a collapsed editor is pinned to its header height",
           json.loads(ctx.eval("JSON.stringify(w4.computeLayoutSize())")),
-          {"minHeight": 26, "maxHeight": 26, "minWidth": 320})
+          {"minHeight": 46, "maxHeight": 46, "minWidth": 320})
     ctx.eval("collapsed = false;")
     check("...and the SAME widget re-reads both on the next layout pass",
           json.loads(ctx.eval("JSON.stringify(w4.computeLayoutSize())")),
-          {"minHeight": 346, "maxHeight": 1038, "minWidth": 320})
+          {"minHeight": 366, "maxHeight": 1058, "minWidth": 320})
 
     # ── hidden ──────────────────────────────────────────────────────────
     ctx.eval("w4.type = 'hidden';")
