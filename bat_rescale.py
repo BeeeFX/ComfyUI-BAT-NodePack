@@ -438,6 +438,11 @@ def _resize_chunk(src, out_h, out_w, filt, ringing, dev):
     a = res[..., 3:4].clamp(0.0, 1.0)
     # Divide back where there is coverage; where the resampled alpha is ~0
     # the colour is undefined, and 0 is what a premultiplied comp would show.
+    # Near zero the divide is ill-conditioned on ANY device: at alpha 0.001 a
+    # float32 resample is ~3e-4 off the exact (float64) colour, so CPU and GPU
+    # can differ there by more than float noise while agreeing to ~1e-6 on
+    # what a comp sees (premultiplied colour and alpha). Measured on gpu-01,
+    # 8 Dec 2026: GPU vs CPU 6.8e-6 premultiplied, 1.6e-5 where alpha >= 0.01.
     safe = a > 1e-6
     rgb = torch.where(safe, res[..., :3] / torch.where(safe, a, torch.ones_like(a)),
                       torch.zeros_like(res[..., :3]))
