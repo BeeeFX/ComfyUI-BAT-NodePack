@@ -75,9 +75,7 @@ to 1024 on the longest side; original image dimensions are kept.
 """
 
     def pointdata(self, points_store, bbox_store, width, height, coordinates, neg_coordinates, normalize, bboxes, bbox_format="xyxy", bg_image=None):
-        coordinates = json.loads(coordinates)
-        if not coordinates:
-            raise ValueError("No points on the canvas. Use Shift+click to add positive points or Shift+right-click to add negative points before executing.")
+        coordinates = json.loads(coordinates) if coordinates else []
         pos_coordinates = []
         for coord in coordinates:
             coord['x'] = int(round(coord['x']))
@@ -130,6 +128,12 @@ to 1024 on the longest side; original image dimensions are kept.
         # list being iterated — to a list of tuples, so the next iteration hit
         # `tuple.get(...)` and raised AttributeError. The node therefore crashed
         # with more than one bbox. Dedented to run once after the loop.
+        # A box alone is a valid SAM prompt, so only an empty canvas is an
+        # error (it used to fire before the boxes were even read).
+        if not pos_coordinates and not valid_bboxes:
+            raise ValueError("Nothing on the canvas. Shift+click to add positive points, "
+                             "Shift+right-click for negative ones, or drag a box, before executing.")
+
         bboxes_xyxy = []
         for bbox in valid_bboxes:
             x_min, y_min, x_max, y_max = bbox
@@ -151,7 +155,10 @@ to 1024 on the longest side; original image dimensions are kept.
         mask_tensor = mask_tensor.unsqueeze(0).float().cpu()
 
         if bg_image is not None and len(valid_bboxes) > 0:
-            x_min, y_min, x_max, y_max = bboxes[0]
+            # valid_bboxes, not bboxes: with bbox_format "xywh" bboxes holds
+            # (x, y, w, h), which sliced [y:h, x:w] — the wrong region, often
+            # empty.
+            x_min, y_min, x_max, y_max = valid_bboxes[0]
             cropped_image = bg_image[:, y_min:y_max, x_min:x_max, :]
         elif bg_image is not None:
             cropped_image = bg_image
@@ -168,7 +175,9 @@ to 1024 on the longest side; original image dimensions are kept.
             elif frame.shape[-1] > 3:
                 frame = frame[..., :3]
             transform = transforms.ToPILImage()
-            image = transform(frame.permute(2, 0, 1))
+            # Clamped first: ToPILImage does mul(255).byte(), so an HDR or
+            # negative value wrapped around and scrambled the preview.
+            image = transform(frame.clamp(0.0, 1.0).permute(2, 0, 1))
             # Downscale for the editor, but send the true size alongside: the
             # coord space (the width/height widgets, and so every point) must
             # stay in plate pixels, not preview pixels.

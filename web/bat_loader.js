@@ -27,15 +27,6 @@ const NODE_TYPE = "Bat_Loader";
 const PATH_ROUTE = "/bat/getpath";
 const SCAN_ROUTE = "/bat/loader-scan";
 
-/** Debounce, so holding a key down doesn't queue a scan per character. */
-function debounce(fn, ms) {
-    let t = null;
-    return function (...args) {
-        if (t) clearTimeout(t);
-        t = setTimeout(() => { t = null; fn.apply(this, args); }, ms);
-    };
-}
-
 async function scanPath(node) {
     const pathW = node.widgets?.find((w) => w.name === "path");
     if (!pathW) return;
@@ -66,8 +57,6 @@ async function scanPath(node) {
         if (node._batScanAbort === ac) node._batScanAbort = null;
     }
 }
-
-const scanDebounced = debounce(scanPath, 220);
 
 /** Repaint the summary in whichever renderer is drawing it. */
 function redrawSummary(node, pathW) {
@@ -127,7 +116,11 @@ app.registerExtension({
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function () {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
-            setTimeout(() => scanDebounced(this), 0);
+            // Straight to scanPath, per node. This went through one
+            // module-wide debounce, so each Loader's call cancelled the one
+            // before it and only the last Loader in a workflow ever showed
+            // its summary. scanPath's own sequence guard handles supersede.
+            setTimeout(() => scanPath(this), 0);
             return r;
         };
 

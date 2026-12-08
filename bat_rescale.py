@@ -58,6 +58,11 @@ it lives in the viewer bar rather than in a widget:
   what looks missing is what the downscale actually threw away. Reach for it
   when nearest's blockiness is answering a question you did not ask.
 
+Both halves go to the screen with the SAME filter (``_display_filter``), and
+zoomed out to fit it is area for both. Until December 2026 the unscaled half
+always used lanczos / area while the rescaled half used this setting, so at
+scale 1 the identical pixels looked blockier on the rescaled side.
+
 The readout carries an RMS and a PSNR of the round trip over the visible region,
 because "noticeable" is a judgement and a number is a useful second opinion —
 in practice the eye goes before ~48 dB on grain and long after it on flat CG.
@@ -821,8 +826,10 @@ def render_pair(entry, p, roi, out_w, out_h, frame_index, magnify="smooth"):
     out_h = max(1, min(int(out_h), MAX_OUT_DIM))
 
     filt = p["filter"]
-    magnify_filt = "nearest" if magnify == "nearest" else _up_filter(
-        dsx1 - dsx0, dsy1 - dsy0, out_w, out_h)
+    # One display rule for BOTH halves (see _display_filter): the rescaled half
+    # used the magnify setting while the reference always got lanczos/area, so
+    # at scale 1 the identical pixels looked blockier on the rescaled side.
+    magnify_filt = _display_filter(magnify, dsx1 - dsx0, dsy1 - dsy0, out_w, out_h)
 
     # Whole destination pixels to compute: the interval, plus the context the
     # MAGNIFY kernel reaches for outside it.
@@ -858,7 +865,7 @@ def render_pair(entry, p, roi, out_w, out_h, frame_index, magnify="smooth"):
         # The unscaled half: the same source area, straight to the screen box,
         # with no trip through the destination grid.
         ref = resample_region(slab, out_h, out_w,
-                              _up_filter(sx1 - sx0, sy1 - sy0, out_w, out_h),
+                              _display_filter(magnify, sx1 - sx0, sy1 - sy0, out_w, out_h),
                               src_x=sx0, src_y=sy0,
                               src_w=sx1 - sx0, src_h=sy1 - sy0,
                               off_x=slab_x0, off_y=slab_y0, memo=False)
@@ -922,15 +929,18 @@ def _preview_device():
         return torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
 
 
-def _up_filter(in_w, in_h, out_w, out_h):
-    """area when we are minifying for transport, lanczos when enlarging.
+def _display_filter(magnify, in_w, in_h, out_w, out_h):
+    """How a region goes to the screen box. Applied to the unscaled and the
+    rescaled half alike, so the only difference between them is the rescale.
 
-    Two different jobs wearing one name: at fit zoom the region is bigger than
-    the canvas and wants a true average (point sampling a 4K frame to 900px
-    keeps one pixel in 18 and shimmers), while past 1:1 the client has asked for
-    more pixels than the region holds and lanczos is the honest enlargement.
+    Shrinking to the canvas (fit zoom) is always area: a true average, where
+    nearest would keep one pixel in many and shimmer. Enlarging past 1:1 follows
+    the viewer's magnify setting: ``nearest`` ("pixels") shows each half's own
+    pixel grid as blocks, ``smooth`` enlarges both with lanczos.
     """
-    return "area" if (out_w < in_w or out_h < in_h) else "lanczos"
+    if out_w < in_w or out_h < in_h:
+        return "area"
+    return "nearest" if magnify == "nearest" else "lanczos"
 
 
 def params_from_request(body):
@@ -1021,20 +1031,25 @@ try:
             # Off the event loop: a fit-view render of a 4K frame is a real
             # torch resample and would otherwise stall every websocket message
             # the frontend is waiting on, execution progress included.
-            u8, info = await loop.run_in_executor(
-                None, render_pair, entry, p, roi, out_w, out_h,
-                frame_index, magnify)
+            # The PNG encode too: up to 4096x8192 here, seconds of zlib that
+            # stalled the event loop (and progress) on every drag.
+            def _render():
+                u8, info = render_pair(entry, p, roi, out_w, out_h,
+                                       frame_index, magnify)
+                buf = io.BytesIO()
+                # PNG, not JPEG: the subject is per-pixel sharpness and a DCT
+                # codec puts its own texture exactly where we are looking.
+                Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
+                return buf.getvalue(), info
+
+            png, info = await loop.run_in_executor(None, _render)
         except Exception as exc:
             logger.warning("Bat_Rescale: preview render failed: %s", exc,
                            exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
 
-        buf = io.BytesIO()
-        # PNG, not JPEG: the subject is per-pixel sharpness and a DCT codec puts
-        # its own texture exactly where we are looking.
-        Image.fromarray(u8, "RGB").save(buf, format="PNG", compress_level=1)
         return web.Response(
-            body=buf.getvalue(), content_type="image/png",
+            body=png, content_type="image/png",
             headers={"Cache-Control": "no-store",
                      "X-Bat-Rescale": json.dumps(info)})
 

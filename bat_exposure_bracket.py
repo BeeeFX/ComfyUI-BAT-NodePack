@@ -452,6 +452,17 @@ class BatExposureMerge:
         if missing:
             logger.warning("%d of %d bracket stops are not connected; merging the %d "
                            "that are", missing, len(stops), len(got))
+        # The merge node keeps a still-wired slot when the bracket's count
+        # drops (cutting a link silently is worse), so hdr_4 can still be wired
+        # to a 3-stop bracket. That pass has no stop to pair with and is left
+        # out; say so rather than dropping it without a word.
+        extra = sorted(k for k, v in passes.items()
+                       if v is not None and k.startswith("hdr_") and k[4:].isdigit()
+                       and int(k[4:]) > len(stops))
+        if extra:
+            logger.warning("%s connected but the bracket has only %d stop(s); "
+                           "ignoring %s", ", ".join(extra), len(stops),
+                           "it" if len(extra) == 1 else "them")
 
         ref_shape = got[0][1].shape
         for ev, img in got:

@@ -175,6 +175,11 @@ def make_clip_with_audio(directory, name="withaudio.mov"):
 # 1. IS_CHANGED
 # ---------------------------------------------------------------------------
 
+def _result(res):
+    """A node return: the plain tuple, or {"ui", "result"} when it warns."""
+    return res["result"] if isinstance(res, dict) else res
+
+
 def test_is_changed(clip):
     IC = vl.VideoLoader.IS_CHANGED
 
@@ -318,11 +323,11 @@ def test_trim(clip):
 
     def n(start, end, stride):
         vl._FRAME_CACHE.clear()
-        return node.load(clip, start, end, stride)[0].shape[0]
+        return _result(node.load(clip, start, end, stride))[0].shape[0]
 
     def rate(start, end, stride):
         vl._FRAME_CACHE.clear()
-        return node.load(clip, start, end, stride)[3]
+        return _result(node.load(clip, start, end, stride))[3]
 
     check("end_frame=-1 loads to the end", n(0, -1, 1) == FRAMES)
     check("end_frame past the end clamps", n(0, 999, 1) == FRAMES)
@@ -331,6 +336,13 @@ def test_trim(clip):
     check("stride over a sub-range", n(1, 8, 2) == 4)
     check("end < start yields one frame", n(6, 2, 1) == 1)
     check("start past the end clamps to the last frame", n(999, -1, 1) == 1)
+    vl._FRAME_CACHE.clear()
+    past = node.load(clip, 999, -1, 1)
+    check("...and says so on the node (ui warning)",
+          isinstance(past, dict) and "past the end" in past["ui"]["bat_warning"][0],
+          str(past)[:120])
+    vl._FRAME_CACHE.clear()
+    check("a normal load carries no warning", not isinstance(node.load(clip, 0, -1, 1), dict))
     check("stride 0 is treated as 1", n(0, -1, 0) == FRAMES)
 
     # frame_rate describes the LOADED batch, so a stride divides it — encode
@@ -760,6 +772,199 @@ def test_trim_hover_js():
           ctx.eval("w._trim.hoverFrame") is None and ctx.eval("draws") == 0)
 
 
+def test_trim_keys_and_typing_js():
+    """The trim's window key handler and the typed start/end callbacks.
+
+    * Ctrl+, (core Settings) and Ctrl+O (Open Workflow) reached the handler as
+      "," / "o" and were swallowed while one Video Loader was selected; a bare
+      I / O was eaten even with the pointer nowhere near the timeline.
+    * Typing end_frame -1 ("to the last frame", the backend's default) was
+      clamped up to 0, a one-frame load; and while end was still -1 (a new
+      node before its clip is known) any typed start collapsed both to 0.
+    """
+    try:
+        import quickjs
+    except ImportError:
+        print("SKIP  trim keys JS — pip install quickjs to run it")
+        return
+    import re
+    ctx = quickjs.Context()
+    ctx.eval(r"""
+        var LiteGraph = { NODE_WIDGET_HEIGHT: 20, vueNodesMode: false };
+        var winL = {};
+        var window = { addEventListener(t, f) { (winL[t] = winL[t] || []).push(f); },
+                       removeEventListener() {} };
+        var ext = null;
+        var app = { registerExtension(e) { ext = e; }, graph: { _nodes: [] },
+                    canvas: { selected_nodes: null, ds: { scale: 1, offset: [0, 0] } } };
+        var api = { apiURL(u) { return u; } };
+        var setTimeout = function () { return 0; }, clearTimeout = function () {};
+        var queueMicrotask = function () {};
+        var batTrack = function () { return { dispose() {} }; };
+        class Image {}
+    """)
+    for name in ("bat_node_layout.js", "bat_path_widget.js", "bat_video_loader.js"):
+        src = open(os.path.join(PACK, "web", name), encoding="utf-8").read()
+        src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
+        src = re.sub(r"^export ", "", src, flags=re.M)
+        ctx.eval(src)
+    ctx.eval("""
+        makePreviewWidget = () => ({ element: {}, dispose() {}, setRange() {} });
+        addBatDOMWidget = function () {};
+        fetchVideoInfo = function () {};
+        var proto = { onNodeCreated() {} };
+        ext.beforeRegisterNodeDef({ prototype: proto }, { name: "Bat_VideoLoader", input: {} });
+        function makeNode() {
+            var n = { type: "Bat_VideoLoader", size: [420, 400], pos: [0, 0],
+                      widgets: [{ name: "start_frame", value: 0, callback: null },
+                                { name: "end_frame", value: -1, callback: null }],
+                      computeSize() { return [420, 200]; }, setDirtyCanvas() {} };
+            proto.onNodeCreated.call(n);
+            n.startW = n.widgets[0]; n.endW = n.widgets[1];
+            n.trim = n.widgets.find(w => w.name === "trim");
+            return n;
+        }
+        function typed(n, which, v) {
+            var w = which === "start" ? n.startW : n.endW;
+            w.value = v; w.callback(v);
+        }
+        function key(k, mods) {
+            var e = Object.assign({ key: k, target: { tagName: "CANVAS" }, shiftKey: false,
+                                    ctrlKey: false, metaKey: false, altKey: false,
+                                    stopped: false, prevented: false,
+                                    preventDefault() { this.prevented = true; },
+                                    stopPropagation() { this.stopped = true; } }, mods || {});
+            for (const f of winL.keydown || []) f(e);
+            return e;
+        }
+    """)
+    ctx.eval("""
+        var a = makeNode();
+        typed(a, "start", 10);
+        var r1 = [a.startW.value, a.endW.value];
+    """)
+    check("typed start with end still -1 (clip not known yet) keeps both",
+          ctx.eval("r1[0]") == 10 and ctx.eval("r1[1]") == -1, ctx.eval("JSON.stringify(r1)"))
+    ctx.eval("""
+        a.trim._trim.frameCount = 50;
+        typed(a, "end", 30); typed(a, "end", -1);
+        var r2 = [a.startW.value, a.endW.value];
+    """)
+    check("typed end -1 with a known clip means its last frame, not frame 0",
+          ctx.eval("r2[1]") == 49, ctx.eval("JSON.stringify(r2)"))
+    ctx.eval("typed(a, 'start', 60); var r3 = [a.startW.value, a.endW.value];")
+    check("start past end is still pulled back to end",
+          ctx.eval("r3[0]") == 49, ctx.eval("JSON.stringify(r3)"))
+
+    ctx.eval("""
+        a.trim._trim.frameCount = 50; a.startW.value = 5; a.endW.value = 20;
+        a.trim._trim.lastTouched = "end"; a.trim._trim.hoverFrame = null;
+        var sel = {}; sel[1] = a; app.canvas.selected_nodes = sel;
+        app.graph._nodes = [a];
+        var kSettings = key(",", { ctrlKey: true });
+        var kOpen = key("o", { ctrlKey: true });
+        var kO = key("o");
+        var kComma = key(",");
+    """)
+    check("Ctrl+, reaches the app (not swallowed)",
+          not ctx.eval("kSettings.stopped") and ctx.eval("a.endW.value") in (19, 20))
+    check("Ctrl+O reaches the app", not ctx.eval("kOpen.stopped"))
+    check("a bare O with no hovered frame is let through", not ctx.eval("kO.stopped"))
+    check("a bare , still nudges the handle", ctx.eval("kComma.stopped"),
+          str(ctx.eval("a.endW.value")))
+    ctx.eval("a.trim._trim.hoverFrame = 12; var kO2 = key('o');")
+    check("O over the timeline still sets the out point",
+          ctx.eval("kO2.stopped") and ctx.eval("a.endW.value") == 12,
+          str(ctx.eval("a.endW.value")))
+
+
+def test_stderr_flood(tmp):
+    """ffmpeg writing a lot to stderr must not deadlock the deep decode.
+
+    stderr used to be a pipe read only after the last frame, so a clip that
+    logs more than a pipe buffer of decode errors blocked ffmpeg on stderr
+    while the loader blocked on stdout. A stand-in "ffmpeg" writes 512 KB of
+    errors first, then three tiny frames; the run is bounded by a timeout.
+    """
+    import threading
+    fake = os.path.join(tmp, "noisy_ffmpeg.py")
+    with open(fake, "w") as fh:
+        fh.write(f"#!{sys.executable}\n"
+                 "import sys\n"
+                 "for _ in range(512): sys.stderr.write('e' * 1023 + '\\n')\n"
+                 "sys.stderr.flush()\n"
+                 "sys.stdout.buffer.write(bytes(4 * 2 * 4 * 3))\n")
+    os.chmod(fake, 0o755)
+    real = vl.ffmpeg_exe
+    vl.ffmpeg_exe = lambda: fake
+    out, errbox = [], []
+    try:
+        t = threading.Thread(target=lambda: out.extend(vl._iter_ffmpeg_rgba(
+            "unused.mov", 0, 2, 1, {"bit_depth": 8, "width": 4, "height": 2}, errbox)),
+            daemon=True)
+        t.start()
+        t.join(30)
+        check("a 512 KB stderr flood does not hang the decode", not t.is_alive())
+        check("... the frames still arrive", len(out) == 3, str(len(out)))
+        check("... and ffmpeg's message is still handed back",
+              bool(errbox) and len(errbox[0]) > 500_000, str(len(errbox[0]) if errbox else 0))
+    finally:
+        vl.ffmpeg_exe = real
+
+
+_PEAK_CHILD = r"""
+import importlib.util, os, resource, sys, time, types
+import numpy as np
+pack = sys.argv[1]
+srv = types.ModuleType("server")
+srv.web = types.SimpleNamespace()
+srv.PromptServer = types.SimpleNamespace(instance=types.SimpleNamespace(
+    routes=types.SimpleNamespace(get=lambda p: (lambda f: f))))
+sys.modules["server"] = srv
+spec = importlib.util.spec_from_file_location("bvl", os.path.join(pack, "bat_video_loader.py"))
+vl = importlib.util.module_from_spec(spec); spec.loader.exec_module(vl)
+n, h, w = 12, 1080, 1920
+clip = np.full((n, h, w, 3), 200, dtype=np.uint8)
+vl.load_frames = lambda *a, **k: clip
+vl.probe_ffmpeg = lambda p: None
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+t = time.perf_counter()
+images, mask, meta = vl.load_batch("x.mp4", 0, n - 1, 1, want_progress=False)
+dt = time.perf_counter() - t
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print((after - before) * 1024 / images.nbytes, dt, float(images[0, 0, 0, 0]))
+"""
+
+
+def test_8bit_peak():
+    """An 8-bit movie load converts uint8 -> float frame by frame.
+
+    A single div over the whole clip made torch build a full-clip float
+    temporary, so the load peaked near 1.8x its float size (+4.5 GB on 48
+    frames of 4K). Measured in a child process with ru_maxrss: the extra
+    over the start should be the float batch plus its mask (~1.33x), not that
+    plus a full-clip float temporary (~2.0x).
+    """
+    r = subprocess.run([sys.executable, "-c", _PEAK_CHILD, PACK],
+                       capture_output=True, text=True, timeout=300)
+    try:
+        ratio, dt, px = (float(v) for v in r.stdout.split()[-3:])
+    except ValueError:
+        check("8-bit peak measured", False, (r.stdout + r.stderr)[-400:])
+        return
+    check("8-bit load peak is the batch, not the batch twice",
+          ratio < 1.5, f"{ratio:.2f}x the float batch ({dt:.2f} s)")
+    check("... same values (200/255)", abs(px - 200 / 255) < 1e-7, str(px))
+    torch.manual_seed(0)
+    src = torch.randint(0, 256, (3, 5, 7, 3), dtype=torch.uint8)
+    whole = torch.empty(src.shape, dtype=torch.float32)
+    torch.div(src, 255.0, out=whole)
+    per = torch.empty(src.shape, dtype=torch.float32)
+    for i in range(src.shape[0]):
+        per[i].copy_(src[i]).div_(255.0)
+    check("per-frame copy + div is bit-identical to the whole-clip div", torch.equal(whole, per))
+
+
 def test_banner_parser():
     cases = [
         # (banner line, pix_fmt, alpha, depth)
@@ -845,7 +1050,9 @@ if __name__ == "__main__":
                   "(install decord, opencv-python, or torchvision)")
             sys.exit(1)
         test_banner_parser()
+        test_8bit_peak()
         test_trim_hover_js()
+        test_trim_keys_and_typing_js()
         test_trim(clip)
         test_outputs(clip)
         test_scale_exact(clip)
@@ -853,6 +1060,7 @@ if __name__ == "__main__":
         test_progress_and_cancel(clip)
         test_bit_depth_and_alpha(tmp)
         test_rotated_deep(tmp)
+        test_stderr_flood(tmp)
         test_audio_gating(tmp)
         test_cache(clip, tmp)
         # Last: it mutates the clip's mtime/size.

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections import OrderedDict
 from typing import Optional, Tuple
@@ -411,8 +412,12 @@ def _iter_ffmpeg_rgba(path: str, start: int, end: int, stride: int,
             "-pix_fmt", pix_out, "-frames:v", str(wanted),
             "-f", "rawvideo", "-fps_mode", "passthrough", "-"]
 
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+    # stderr to a temp file, not a pipe: it was only read after the last
+    # frame, so a damaged clip that logs more than a pipe buffer (~64 KB of
+    # decode errors) blocked ffmpeg on stderr while we blocked on stdout — a
+    # hang Cancel could not break, since the interrupt poll runs per frame.
+    errf = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errf)
     try:
         while True:
             # readinto a fresh bytearray rather than read(): `bytes` is
@@ -443,13 +448,15 @@ def _iter_ffmpeg_rgba(path: str, start: int, end: int, stride: int,
             pass
         if proc.poll() is None:
             proc.kill()
+        proc.wait()
         err = b""
         try:
-            err = proc.stderr.read() or b""
-            proc.stderr.close()
+            errf.seek(0)
+            err = errf.read() or b""
         except Exception:
             pass
-        proc.wait()
+        finally:
+            errf.close()
         if err.strip():
             text = err.decode("utf-8", "replace").strip()
             logger.debug("[Bat_VideoLoader] ffmpeg: %s", text)
@@ -567,6 +574,10 @@ def _raise_if_interrupted():
 # we see a single frame, so neither the progress bar nor Cancel can do anything
 # until it finishes.
 _DECORD_CHUNK = 32
+# ...and at least this many steps per load, so a short load still moves the bar
+# and can be cancelled part-way (12 frames in one 32-frame chunk was a single
+# jump to 100% with no Cancel poll before it).
+_DECORD_MIN_STEPS = 8
 
 
 def _frames_decord(path: str, start: int, end: int, stride: int = 1,
@@ -583,8 +594,9 @@ def _frames_decord(path: str, start: int, end: int, stride: int = 1,
         indices = list(range(s, e + 1, max(1, int(stride))))
         out = None
         done = 0
-        for i in range(0, len(indices), _DECORD_CHUNK):
-            chunk = vr.get_batch(indices[i:i + _DECORD_CHUNK]).asnumpy()
+        step = max(1, min(_DECORD_CHUNK, -(-len(indices) // _DECORD_MIN_STEPS)))
+        for i in range(0, len(indices), step):
+            chunk = vr.get_batch(indices[i:i + step]).asnumpy()
             if out is None:
                 out = np.empty((len(indices),) + chunk.shape[1:],
                                dtype=chunk.dtype)
@@ -762,7 +774,13 @@ def load_batch(path: str, start: int, end: int, stride: int = 1,
         src = torch.from_numpy(np.ascontiguousarray(frames))
         del frames
         images = torch.empty(src.shape, dtype=torch.float32)
-        torch.div(src, 255.0, out=images)
+        # Frame by frame, in place: a uint8 -> float32 div over the whole clip
+        # makes torch build a full-clip float temporary first, so an ordinary
+        # 8-bit plate peaked at about 2x its float size (+4.5 GB on 48 frames
+        # of 4K). copy_ then div_ into the batch needs no temporary at all,
+        # gives bit-identical values and is slightly faster.
+        for i in range(src.shape[0]):
+            images[i].copy_(src[i]).div_(255.0)
         del src
         mask = torch.zeros(images.shape[:3], dtype=torch.float32)
         meta["backend"] = "8-bit"
@@ -1026,6 +1044,15 @@ class VideoLoader:
                     f"{path!r}. The container may be streamed or damaged; "
                     f"re-wrap it (ffmpeg -i in.ext -c copy out.mov) or install "
                     f"decord for a more reliable count.")
+        warning = None
+        if int(start_frame) > n - 1:
+            # Kept as a one-frame load on purpose (decided 7 Dec 2026), but no
+            # longer silently: a re-cut, shorter plate on the farm otherwise
+            # renders a still with nothing to say why.
+            warning = (f"start_frame {int(start_frame)} is past the end of "
+                       f"{os.path.basename(path)} ({n} frames, 0-{n - 1}); "
+                       f"loaded only its last frame.")
+            logger.warning("[Bat_VideoLoader] %s", warning)
         start = max(0, min(int(start_frame), n - 1))
         end = int(end_frame)
         if end < 0 or end >= n:
@@ -1085,7 +1112,11 @@ class VideoLoader:
                 # it, instead of caching "no audio" for a clip that has some.
                 audio = None
 
-        return (entry["images"], entry["mask"], audio, frame_rate)
+        result = (entry["images"], entry["mask"], audio, frame_rate)
+        if warning:
+            # web/bat_video_loader.js shows it as a warning naming the node.
+            return {"ui": {"bat_warning": [warning]}, "result": result}
+        return result
 
 
 # ─── API routes ─────────────────────────────────────────────────────────────

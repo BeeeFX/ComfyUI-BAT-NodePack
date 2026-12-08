@@ -1,5 +1,20 @@
 import torch
 
+
+def _grey_control(prompt, n, H, W, grey_value, dtype, device):
+    """The grey control_video output when no control video is connected: the
+    whole clip in grey (~2 GB at 81 frames of 1080p), or a 1x1 stub when
+    nothing reads that output (bat_prompt_hooks keys the cache on it)."""
+    try:
+        from .bat_prompt_hooks import output_wanted
+        wanted = output_wanted(prompt, 2)
+    except Exception:              # loaded outside the package (tests)
+        wanted = True
+    if not wanted:
+        return torch.full((1, 1, 1, 3), grey_value, dtype=dtype, device=device)
+    return torch.full((n, H, W, 3), grey_value, dtype=dtype, device=device)
+
+
 VAE_TEMPORAL_STRIDE = 4
 
 
@@ -197,7 +212,10 @@ class VoltWanBatchFormat:
                 "image": ("IMAGE",),
                 "mask": ("MASK",),
                 "control_video": ("IMAGE", {"tooltip": "Optional control image batch (same length as image). Will be padded the same way and returned via the control_video output."}),
-            }
+            },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether control_video is read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "MASK", "IMAGE", "IMAGE", "INT", "INT", "INT")
@@ -209,7 +227,7 @@ class VoltWanBatchFormat:
 
     def format(self, mode, pad_method, pad_position, target_num_frames, pad_frames,
                context_frames, context_overlap, use_ref_or_end_frame, round_up, grey_value,
-               image=None, mask=None, control_video=None):
+               image=None, mask=None, control_video=None, prompt=None):
         mask = _normalize_mask(mask)
 
         # Resolve reference length and HxW from whichever input was provided
@@ -255,7 +273,8 @@ class VoltWanBatchFormat:
             pad_count = max(0, target - current_frames)
 
         if pad_count <= 0:
-            cv_out = control_video if control_video is not None else torch.full((current_frames, H, W, 3), grey_value, dtype=torch.float32)
+            cv_out = (control_video if control_video is not None
+                      else _grey_control(prompt, current_frames, H, W, grey_value, torch.float32, None))
             viz = _build_window_viz(current_frames, H, W, context_frames, context_overlap,
                                      use_ref_or_end_frame, 0, 0)
             return (image, mask, cv_out, viz, 0, 0, current_frames)
@@ -294,7 +313,7 @@ class VoltWanBatchFormat:
             out_control = _stitch([pad_ctrl_start, control_video, pad_ctrl_end])
         else:
             total_now = int(out_image.shape[0])
-            out_control = torch.full((total_now, H, W, 3), grey_value, dtype=torch.float32)
+            out_control = _grey_control(prompt, total_now, H, W, grey_value, torch.float32, None)
 
         total_now = int(out_image.shape[0])
         viz = _build_window_viz(total_now, H, W, context_frames, context_overlap,

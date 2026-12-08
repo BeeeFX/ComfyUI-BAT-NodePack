@@ -135,6 +135,21 @@ def test_torch_fallback(mm):
           f"{time.perf_counter() - t:.2f}s")
 
 
+def test_no_alias(mm):
+    print("\namount 0, feather 0 leaves the input alone")
+    torch = __import__("torch")
+    src = torch.tensor([[[-0.5, 0.25], [1.5, 0.75]]], dtype=torch.float32)
+    before = src.clone()
+    for node in (mm.BatGrowMask(), mm.BatErodeMask()):
+        out = node.run(src, 0, "disc", 0.0)[0]
+        name = type(node).__name__
+        check(f"{name}: the upstream mask is not clipped in place", torch.equal(src, before))
+        check(f"{name}: the output does not share the input's memory",
+              out.data_ptr() != src.data_ptr())
+        check(f"{name}: the output is still clipped to [0,1]",
+              float(out.min()) >= 0.0 and float(out.max()) <= 1.0)
+
+
 def test_timing(mm):
     print("\ntiming (one 1080p frame, informational)")
     import cv2
@@ -163,6 +178,7 @@ def main():
     mm = load()
     test_exact(mm)
     test_torch_fallback(mm)
+    test_no_alias(mm)
     if "--timing" in sys.argv:
         test_timing(mm)
     print()

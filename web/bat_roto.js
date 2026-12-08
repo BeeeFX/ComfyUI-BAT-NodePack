@@ -38,7 +38,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen, isBatFullscreen } from "./bat_fullscreen.js";
 import { easeName, applyEase, EASES, EASE_LABELS } from "./bat_easing.js";
 import { batTrack, batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
@@ -318,7 +318,7 @@ function buildEditor(node) {
 
     const hint = document.createElement("div");
     hint.style.cssText = `
-        position:absolute; left:8px; top:6px; font:11px monospace;
+        position:absolute; left:8px; right:112px; top:6px; font:11px monospace;
         color:#9aa; pointer-events:none; text-shadow:0 1px 2px #000;
     `;
     hint.textContent = "Run once to load the image. Then click to add roto points.";
@@ -666,7 +666,7 @@ function buildEditor(node) {
         const w = W("state");
         if (!w) return;
         w.value = JSON.stringify(s);
-        try { w.callback?.call(w, w.value); } catch (_) {}
+        try { w.callback?.call(w, w.value); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
     };
     const readStateWidget = () => {
@@ -2116,7 +2116,11 @@ function buildEditor(node) {
     // bubble, so a no-op Escape reaches bat_fullscreen.js and core.
     const consume = (e) => { e.preventDefault(); e.stopPropagation(); };
     root.addEventListener("keydown", (e) => {
+        // SELECT too: after picking a view or ease, focus stays on the
+        // dropdown, and Delete / Backspace fell through to deleting the
+        // active shape (arrows and Space were taken from the dropdown too).
         if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         // Ctrl/Cmd+Z = undo, Ctrl/Cmd+Shift+Z (or Ctrl+Y) = redo — the
         // editor's own, but ONLY while maximised. On the node, core's
         // ChangeTracker already has the key (a window CAPTURE listener, it

@@ -55,7 +55,9 @@ function makeEditor(node) {
     // gets locked to that ratio and grows taller as it's widened.
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;";
     const hint = document.createElement("div");
-    hint.style.cssText = "position:absolute;left:8px;bottom:6px;font:11px monospace;color:#9aa;pointer-events:none;text-shadow:0 1px 2px #000;";
+    // Centred, like Rescale's and SAM 3.1's: bottom-left sat under the zoom
+    // control (bat_zoom_control.js), which covered it.
+    hint.style.cssText = "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 20px;font:12px sans-serif;color:#9aa;pointer-events:none;";
     hint.textContent = "Run once to load the image";
     const bar = document.createElement("div");
     bar.style.cssText = "position:absolute;top:6px;right:8px;font:11px monospace;color:#cdd;background:rgba(0,0,0,0.55);padding:3px 8px;border-radius:4px;";
@@ -78,7 +80,7 @@ function makeEditor(node) {
         const w = W(n);
         if (!w) return;
         w.value = v;
-        try { w.callback?.call(w, v); } catch (_) {}
+        try { w.callback?.call(w, v); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
     };
 
@@ -627,9 +629,14 @@ app.registerExtension({
             // Dual-mode sizing. Under Nodes 2.0 this root (height:100%, no
             // min-height) had NO height source and collapsed to ~1px.
             addBatDOMWidget(this, "crop_editor", "crop_editor", el, {
-                minWidth: 460, height: 580, growable: true,
+                // 300: a landscape plate at the default width; drag the node
+                // taller for a portrait one. 580 opened a ~900 px node that was
+                // mostly an empty black pane.
+                // maxHeight keeps the old ceiling (580 x 3) so a node saved
+                // dragged tall still fills with the editor.
+                minWidth: 460, height: 300, growable: true, maxHeight: 1740,
             });
-            clampNodeSize(this, 460, 580);
+            clampNodeSize(this, 460, 300);
             return r;
         };
 

@@ -160,9 +160,24 @@ def device_choices():
 # the precision upstream recommends. FP8 is deliberately never fetched — it
 # loads as fp16 anyway and its quantized path produced NaNs.
 
+#: Long edge of the frames SeC's tracker reads (Dec 2026). SAM2 resizes every
+#: frame to 1024 square and the MLLM / scene-change test work far below that,
+#: so writing full-resolution JPEGs (1-3 GB and tens of seconds for 4K x 300)
+#: bought nothing; masks are upsampled back to the clip's size.
+SAM_FRAME_MAX = 1024
+
 HF_REPO_ID = "VeryAladeen/Sec-4B"
 HF_DEFAULT_FILE = "SeC-4B-fp16.safetensors"
 HF_DEFAULT_SIZE_GB = 7.35
+#: Downloads come from this commit, never from `main`: a branch can change
+#: under a workflow. Recorded by hf_hub_download itself on the studio's copy
+#: (models/sams/.cache/huggingface/download/SeC-4B-fp16.safetensors.metadata).
+HF_REVISION = "a12650f0b0c8def0b61c88a7bdcfe774e6b502f7"
+#: sha256 per file, checked after a download. Only files whose hash was
+#: confirmed against a real copy are listed; the others are pinned by revision.
+HF_SHA256 = {
+    "SeC-4B-fp16.safetensors": "3dde67300a34a8f8dd1cf1c845caeea55a0217071ffb6fa5b0d31f2f6a580d4a",
+}
 
 _DOWNLOAD_LOCK = threading.Lock()
 
@@ -224,6 +239,7 @@ def download_default_model(filename=HF_DEFAULT_FILE):
             path = hf_hub_download(
                 repo_id=HF_REPO_ID,
                 filename=filename,
+                revision=HF_REVISION,
                 local_dir=target_dir,
             )
         except Exception as e:
@@ -232,15 +248,39 @@ def download_default_model(filename=HF_DEFAULT_FILE):
                 + _manual_instructions(target_dir)
             ) from e
 
+        expected = HF_SHA256.get(filename)
+        if expected:
+            print(f"[Bat SeC] checking {filename} (sha256)…")
+            got = _sha256(path)
+            if got != expected:
+                bad = path + ".sha256-mismatch"
+                os.replace(path, bad)
+                raise RuntimeError(
+                    f"The downloaded SeC model doesn't match its pinned checksum "
+                    f"(expected {expected[:12]}…, got {got[:12]}…). It was moved aside to\n"
+                    f"  {bad}\nand nothing was loaded.\n\n" + _manual_instructions(target_dir))
+
         print(f"[Bat SeC] downloaded -> {path}")
         return path
+
+
+def _sha256(path, chunk=16 * 1024 * 1024):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
 
 
 def _manual_instructions(target_dir=None):
     target_dir = target_dir or os.path.join(folder_paths.models_dir, "sams")
     return (
         "Download it manually instead:\n"
-        f"  huggingface-cli download {HF_REPO_ID} {HF_DEFAULT_FILE} --local-dir {target_dir}\n"
+        f"  huggingface-cli download {HF_REPO_ID} {HF_DEFAULT_FILE} --revision {HF_REVISION} --local-dir {target_dir}\n"
         f"or grab it from https://huggingface.co/{HF_REPO_ID} and drop it in:\n"
         f"  {target_dir}\n"
         "Then reload the ComfyUI frontend."
@@ -566,12 +606,12 @@ def _build_model(spec, device, torch_dtype, use_flash_attn, allow_mask_overlap):
 
 
 def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap=True,
-              auto_download=True, memory_required=0):
+              auto_download=False, memory_required=0):
     """Load ``model_file`` (or reuse the cached instance) onto its device.
 
     Downloads the default checkpoint first if nothing is installed and
-    ``auto_download`` is set, so the node works on a fresh machine with nothing
-    wired to it. ``memory_required`` is the run's VRAM on top of the weights
+    ``auto_download`` is set (off by default since Dec 2026; the SeC Advanced
+    node switches it on). ``memory_required`` is the run's VRAM on top of the weights
     (:func:`inference_memory_estimate`), so ComfyUI frees enough for both.
 
     Returns ``(model, cache_key)``. Pass the key to :func:`release` to unload.
@@ -581,7 +621,9 @@ def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap
     if not available:
         if not auto_download:
             raise RuntimeError(
-                "No SeC model found and auto-download is off.\n\n" + _manual_instructions()
+                "No SeC model found. Automatic download is off by default (~7.4 GB): "
+                "wire a 🦇 SeC Advanced Params node and switch auto_download on, or\n\n"
+                + _manual_instructions()
             )
         download_default_model()
         available = list_sec_models()
@@ -890,6 +932,19 @@ def parse_preview_mode(mode):
     return rgb, alpha
 
 
+def preview_output(frames, masks, mode, prompt, slot=1):
+    """The segmenters' `preview` IMAGE output: the overlay when something
+    reads it, else a 1x1 stub. The overlay is a second full batch (30 GB on
+    4K x 300); bat_prompt_hooks keys the cache on whether it's wired."""
+    try:
+        from .bat_prompt_hooks import output_wanted
+    except Exception:              # loaded outside the package (tests)
+        output_wanted = None
+    if output_wanted is not None and not output_wanted(prompt, slot):
+        return torch.zeros((1, 1, 1, 3), dtype=torch.float32)
+    return draw_mask_overlay(frames, masks, mode)
+
+
 def draw_mask_overlay(frames, masks, mode=MASK_PREVIEW_DEFAULT):
     """Composite ``masks`` over ``frames`` as a ComfyUI IMAGE batch.
 
@@ -1067,31 +1122,44 @@ def _collect(masks_tensor, seen, model, state, start_idx, max_frames, reverse,
         # One tracked object per node instance; use object_id + a second node
         # for a second object. logits[0] is [1, H, W]; peel leading axes rather
         # than squeeze(0), which is a no-op on a 1-row frame.
-        mask = (logits[0] > 0.0).cpu().float()
-        while mask.dim() > 2:
-            mask = mask[0]
-        masks_tensor[frame_idx] = mask
+        lg = logits[0].float()
+        while lg.dim() > 2:
+            lg = lg[0]
+        if tuple(lg.shape) != tuple(masks_tensor.shape[1:]):
+            # Tracked on reduced frames (SAM_FRAME_MAX): bring the logits up to
+            # the clip's size before thresholding, so the edge is interpolated
+            # rather than a blown-up staircase.
+            lg = torch.nn.functional.interpolate(
+                lg[None, None], size=tuple(masks_tensor.shape[1:]), mode="bilinear",
+                align_corners=False)[0, 0]
+        masks_tensor[frame_idx] = (lg > 0.0).cpu().float()
         seen.add(frame_idx)
 
 
-def segment(
-    model,
+class NoPromptError(ValueError):
+    """Nothing to seed the object with: no point, no box, no input_mask.
+
+    Its own type so the node can tell "the artist hasn't clicked yet" apart
+    from every other bad input, and answer it by sending the clip to the editor.
+    """
+
+
+def prepare_prompts(
     frames,
     positive_points="",
     negative_points="",
     bbox=None,
     input_mask=None,
     editor_size=None,
-    tracking_direction="bidirectional",
     annotation_frame_idx=0,
-    object_id=1,
-    max_frames_to_track=-1,
-    mllm_memory_size=12,
-    offload_video_to_cpu=True,
 ):
-    """Track one object through ``frames`` from the prompts on the annotation frame.
+    """Validate and resolve the prompts into frame space, without the model.
 
-    Returns a ``[N, H, W]`` float MASK tensor.
+    Returns ``(points, labels, bbox, mask)`` ready for ``_apply_prompts``.
+    Raises ``ValueError`` on a bad batch, index or input_mask, and
+    ``NoPromptError`` when nothing usable is left. Cheap and model-free, so the
+    node calls it BEFORE building the 4B model: a run with no click used to
+    load for ~40 s and only then say so.
     """
     if frames is None or frames.numel() == 0:
         raise ValueError("No frames provided.")
@@ -1150,13 +1218,14 @@ def segment(
         if input_mask.dim() == 2:
             mask_2d = input_mask
         elif input_mask.dim() == 3:
+            # The prompt seeds ONE frame: take the mask that belongs to it, as
+            # 🦇 SAM 3.1 does (a roto sequence seeded on frame 50 used to get
+            # frame 0's shape). A shorter batch gives its last mask.
+            pick = min(int(annotation_frame_idx), int(input_mask.shape[0]) - 1)
             if input_mask.shape[0] > 1:
-                # The prompt seeds ONE frame, so a whole mask sequence can't be
-                # honoured. Say which one is being used rather than quietly
-                # taking the first.
-                print(f"[Bat SeC] input_mask has {input_mask.shape[0]} masks — using the first "
+                print(f"[Bat SeC] input_mask has {input_mask.shape[0]} masks — using mask {pick} "
                       f"as the prompt on frame {annotation_frame_idx}; the rest are ignored")
-            mask_2d = input_mask[0]
+            mask_2d = input_mask[pick]
         else:
             raise ValueError(f"input_mask must be [H,W] or [B,H,W], got {tuple(input_mask.shape)}")
 
@@ -1187,7 +1256,7 @@ def segment(
 
     if points is None and bbox_coords is None and mask_prompt is None:
         detail = f" Rejected: {'; '.join(pos_problems + neg_problems)}." if (pos_problems or neg_problems) else ""
-        raise ValueError(
+        raise NoPromptError(
             "No usable prompt. Shift+click a positive point in the editor "
             "(or ctrl+drag a box, or feed input_mask)." + detail
         )
@@ -1218,6 +1287,56 @@ def segment(
                   f"{len(labels)} negative point(s) and seeding from the mask alone")
             points = labels = None
 
+    return points, labels, bbox_coords, mask_prompt
+
+
+def segment(
+    model,
+    frames,
+    positive_points="",
+    negative_points="",
+    bbox=None,
+    input_mask=None,
+    editor_size=None,
+    tracking_direction="bidirectional",
+    annotation_frame_idx=0,
+    object_id=1,
+    max_frames_to_track=-1,
+    mllm_memory_size=12,
+    offload_video_to_cpu=True,
+    prompts=None,
+):
+    """Track one object through ``frames`` from the prompts on the annotation frame.
+
+    ``prompts`` is ``prepare_prompts``' result when the caller already has it
+    (the node validates before loading the model); otherwise it is worked out
+    here from the raw prompt arguments.
+
+    Returns a ``[N, H, W]`` float MASK tensor.
+    """
+    if prompts is None:
+        prompts = prepare_prompts(frames, positive_points, negative_points, bbox, input_mask,
+                                  editor_size, annotation_frame_idx)
+    points, labels, bbox_coords, mask_prompt = prompts
+    num_frames, height, width = frames.shape[0], frames.shape[1], frames.shape[2]
+
+    # The tracker works on frames with a long edge of at most SAM_FRAME_MAX:
+    # prompts are scaled into that space, and masks come back up in _collect.
+    scale = min(1.0, SAM_FRAME_MAX / max(height, width))
+    work_w = max(1, round(width * scale)) if scale < 1.0 else width
+    work_h = max(1, round(height * scale)) if scale < 1.0 else height
+    if scale < 1.0:
+        fx, fy = work_w / width, work_h / height
+        if points is not None:
+            points = (np.asarray(points, dtype=np.float32) * np.array([fx, fy], dtype=np.float32))
+        if bbox_coords is not None:
+            bbox_coords = (np.asarray(bbox_coords, dtype=np.float32)
+                           * np.array([fx, fy, fx, fy], dtype=np.float32))
+        if mask_prompt is not None:
+            m = torch.from_numpy(np.asarray(mask_prompt, dtype=np.float32))[None, None]
+            mask_prompt = (torch.nn.functional.interpolate(
+                m, size=(work_h, work_w), mode="bilinear", align_corners=False)[0, 0] > 0.5).numpy()
+
     # propagate_in_video treats max_frame_num_to_track as "frames BEYOND
     # the start frame" (it iterates start..start+max inclusive), so -1 has
     # to become the full length, not length-1.
@@ -1236,7 +1355,10 @@ def segment(
 
     video_dir = None
     try:
-        video_dir = write_frames(iter_frames_pil(frames), on_frame=tick)
+        pil = iter_frames_pil(frames)
+        if scale < 1.0:
+            pil = (im.resize((work_w, work_h), Image.LANCZOS) for im in pil)
+        video_dir = write_frames(pil, on_frame=tick)
 
         try:
             offload_state_to_cpu = str(model.device) == "cpu"

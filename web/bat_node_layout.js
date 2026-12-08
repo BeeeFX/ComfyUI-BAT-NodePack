@@ -282,6 +282,18 @@ export function addBatDOMWidget(node, name, type, el, opts = {}) {
             });
             ro.observe(el);
             (node._batLayoutObservers ||= []).push(ro);
+            // Disconnect with the node. disposeBatLayout was only called by
+            // Framehold, so every other node's observer outlived it (each
+            // Ctrl+Z rebuilds the whole graph, so they piled up). An
+            // instance-level onRemoved, chained once, covers every caller.
+            if (!node._batLayoutRemovedHooked) {
+                node._batLayoutRemovedHooked = true;
+                const prev = node.onRemoved;
+                node.onRemoved = function () {
+                    disposeBatLayout(this);
+                    return prev?.apply(this, arguments);
+                };
+            }
         } catch (_) { /* no ResizeObserver: sizes stay at their initial values */ }
     }
 
@@ -406,4 +418,16 @@ export function disposeBatLayout(node) {
         try { ro.disconnect(); } catch (_) {}
     }
     if (node) node._batLayoutObservers = [];
+}
+
+/**
+ * A key pressed in a dropdown inside a BAT editor: the dropdown keeps its own
+ * keys (the editor skips it), but Delete / Backspace must not go on to core,
+ * whose keybinding deletes the selected node, which is the editor's own node
+ * (quality pass check 13: Roto lost its whole node after a view pick). The
+ * default isn't prevented, so the dropdown itself still gets them; every other
+ * key (arrows, Ctrl+Z, Ctrl+S) goes on as before.
+ */
+export function keepFromCore(e) {
+    if (e.key === "Delete" || e.key === "Backspace") e.stopPropagation();
 }

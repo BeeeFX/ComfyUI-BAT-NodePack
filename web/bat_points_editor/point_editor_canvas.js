@@ -25,7 +25,9 @@ app.registerExtension({
             "Load Image":  { action: (ed) => ed.openImageFilePicker() },
             "Clear Image":  { action: (ed) => ed.clearBackgroundImage() },
           },
-          hiddenWidgets: ["coordinates", "neg_coordinates", "bboxes"],
+          // The *_store widgets are the editor's own JSON state: SeC hides them
+          // too. Showing them put raw {"positive":[…]} text on a fresh node.
+          hiddenWidgets: ["points_store", "bbox_store", "coordinates", "neg_coordinates", "bboxes"],
           initialSize: [550, 550],
           extraProperties: [
             ["points", this.constructor.type, "string"],
@@ -345,6 +347,21 @@ export class BatPointsEditor extends BaseEditorCanvas {
     this._badgePositions = [];
     this._drawPoints(ctx, this.points, '#139613', '#07f907', 'positive');
     this._drawPoints(ctx, this.neg_points, '#891616', '#f91111', 'negative');
+
+    // An editor with nothing to show says what to do (SeC sets emptyHint;
+    // the plain Points Editor works on an empty canvas and leaves it unset).
+    const hint = !this.bgImage && this.emptyHint;
+    if (hint) {
+      ctx.save();
+      ctx.fillStyle = '#c8c8c8';
+      ctx.textAlign = 'center';
+      ctx.font = '13px sans-serif';
+      ctx.fillText(hint[0], this.width / 2, this.height / 2 - 9);
+      ctx.fillStyle = '#8a8a8a';
+      ctx.font = '11px sans-serif';
+      ctx.fillText(hint[1], this.width / 2, this.height / 2 + 10);
+      ctx.restore();
+    }
 
     this.endRender();
   }

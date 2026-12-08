@@ -348,10 +348,31 @@ def _find_ocio_config():
               os.environ.get("OCIO")):
         if p:
             return p
-    here = os.path.dirname(os.path.abspath(__file__))
-    bundled = os.path.join(here, os.pardir, "ComfyUI-ETC_Colourspace_Manager",
-                           "aces_1.2", "config.ocio")
-    return os.path.normpath(bundled) if os.path.exists(bundled) else None
+    for root in _custom_node_dirs():
+        bundled = os.path.join(root, "ComfyUI-ETC_Colourspace_Manager", "aces_1.2", "config.ocio")
+        if os.path.exists(bundled):
+            return os.path.normpath(bundled)
+    return None
+
+
+def _custom_node_dirs():
+    """Where node packs live: next to this one first, then every custom_nodes
+    folder ComfyUI was given. In the studio's rez layout BAT and the
+    Colourspace Manager ship in different packages, so "next to BAT" alone
+    never found the config there."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    dirs = [here]
+    try:
+        import folder_paths
+        dirs += [d for d in folder_paths.get_folder_paths("custom_nodes") if isinstance(d, str)]
+    except Exception:       # outside ComfyUI (tests, scripts)
+        pass
+    out = []
+    for d in dirs:
+        d = os.path.normpath(d)
+        if d not in out:
+            out.append(d)
+    return out
 
 
 def _view_lut(view_name: str, working: str = "rec709"):
@@ -1317,6 +1338,12 @@ class BatHDRTonalComposite:
             return None
         try:
             me = str(unique_id)
+            if me not in prompt:
+                # Our own id is absent when the node runs from a node
+                # expansion: nothing in this prompt can name our outputs, and
+                # an empty set would stub EVERY output. The docstring's "our
+                # own id missing -> None" is now what happens.
+                return None
             used = set()
             for node in prompt.values():
                 if not isinstance(node, dict):

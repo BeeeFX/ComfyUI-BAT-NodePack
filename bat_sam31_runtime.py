@@ -134,6 +134,11 @@ class Sam31Model:
             self._text_cache[text] = cond
             while len(self._text_cache) > 32:
                 self._text_cache.popitem(last=False)
+            # Callers have already run prepare() and hold `net`. Loading the
+            # text encoder can make ComfyUI offload SAM to fit it on a busy or
+            # small GPU, so put SAM back before they use it. A no-op when it
+            # is still loaded.
+            mm.load_model_gpu(self.patcher)
         # The ":N" max-detections suffix core parses is ignored on purpose:
         # the node keeps every instance above the threshold and lets the
         # artist choose, capped by max_objects.
@@ -171,9 +176,18 @@ def get_model(name=None):
 
 # ── frames ──────────────────────────────────────────────────────────────────
 
+def rgb3(frames_hwc):
+    """[..., C] -> [..., 3]: the colour channels, or a grey (1- or 2-channel)
+    IMAGE repeated to RGB as a view. SAM's backbone and the frame route both
+    want 3 channels; a grey plate reached them as 1 and failed."""
+    if frames_hwc.shape[-1] >= 3:
+        return frames_hwc[..., :3]
+    return frames_hwc[..., :1].expand(*frames_hwc.shape[:-1], 3)
+
+
 def to_sam_input(frames_hwc, device, dtype):
     """[B,H,W,C] float 0-1 -> [B,3,1008,1008] on device, the way core does it."""
-    x = comfy.utils.common_upscale(frames_hwc[..., :3].movedim(-1, 1), SAM_SIZE, SAM_SIZE,
+    x = comfy.utils.common_upscale(rgb3(frames_hwc).movedim(-1, 1), SAM_SIZE, SAM_SIZE,
                                    "bilinear", crop="disabled")
     return x.to(device=device, dtype=dtype)
 
@@ -191,7 +205,12 @@ class EncodedFrame:
 
     def __init__(self, net, frame_hwc, device, dtype):
         self.height, self.width = int(frame_hwc.shape[0]), int(frame_hwc.shape[1])
-        self.frame_hwc = frame_hwc.detach().float().cpu()   # kept for text-mask refinement
+        # Kept for text-mask refinement. clone(): RUNS.frame() hands us a view
+        # into the run's whole IMAGE batch, and on a float32 CPU batch
+        # .float().cpu() are no-ops, so the view pinned the entire upstream
+        # batch (≈30 GB for 300 4K frames) for as long as ENCODED held it —
+        # after ComfyUI had dropped it and /info reported it gone.
+        self.frame_hwc = frame_hwc.detach().float().cpu().clone()
         self.image = to_sam_input(frame_hwc.unsqueeze(0), device, dtype)
         self.device, self.dtype = device, dtype
         bb = net.detector.backbone["vision_backbone"]
@@ -330,40 +349,73 @@ def match_instances(found, saved):
 
 # ── tracking ────────────────────────────────────────────────────────────────
 
-def _track_pass(net, frames_hwc, init_masks, keep_idx, device, dtype, text_prompts, threshold,
-                max_objects, detect_interval, pbar):
-    """One forward_video call -> [n,H,W] float union of the wanted objects.
+class _ReversedFrames:
+    """A [N,...] clip in reverse frame order, without copying it.
+
+    Core's SAM 3 tracker only reads ``images.shape`` / ``.device`` / ``.dtype``
+    and takes one-frame slices (``images[i:i+1]``, comfy/ldm/sam3/tracker.py
+    ``_prep_frame``; same in 0.37 and 0.45), so a backward pass can run on this
+    view. ``torch.flip`` of the span was a full-resolution copy of up to the
+    whole clip (4K x 300 frames: ~30 GB).
+    """
+
+    def __init__(self, base):
+        self._base = base
+        self.shape = base.shape
+        self.device = base.device
+        self.dtype = base.dtype
+
+    def __len__(self):
+        return int(self.shape[0])
+
+    def __getitem__(self, idx):
+        n = int(self.shape[0])
+        if isinstance(idx, int):
+            return self._base[n - 1 - (idx % n)]
+        if isinstance(idx, slice):
+            start, stop, step = idx.indices(n)
+            if step != 1:
+                raise TypeError("_ReversedFrames only takes contiguous slices")
+            if stop <= start:
+                return self._base[0:0]
+            return self._base[n - stop:n - start].flip(0)
+        raise TypeError(f"_ReversedFrames can't be indexed with {type(idx).__name__}")
+
+
+def _track_pass(net, images, n, H, W, init_masks, keep_idx, device, dtype, text_prompts,
+                threshold, max_objects, detect_interval, pbar, write):
+    """One forward_video call; ``write(i, masks)`` receives the union of the
+    wanted objects for pass frames i..i+len(masks), as [k,H,W] float on the CPU.
 
     Objects 0..K-1 are the seeds (``keep_idx`` picks which count); anything
     the detector added after them always counts. The union is taken on the
     bit-packed masks before unpacking, the way core's SAM3_TrackToMask does —
     unpacking every object at frame size first would be K full-res batches.
+    Writing through ``write`` lets a backward pass land straight in the output
+    instead of in its own buffer that is then flipped (two more copies).
     """
     from comfy.ldm.sam3.tracker import unpack_masks
-    n, H, W = frames_hwc.shape[0], frames_hwc.shape[1], frames_hwc.shape[2]
     K = int(init_masks.shape[0])
     res = net.forward_video(
-        images=frames_hwc[..., :3].movedim(-1, 1),
+        images=images,
         initial_masks=(init_masks.unsqueeze(1).to(device=device, dtype=dtype) if K else None),
         pbar=pbar, text_prompts=text_prompts or None, new_det_thresh=threshold,
         max_objects=max_objects, detect_interval=detect_interval,
         target_device=device, target_dtype=dtype)
     packed = res.get("packed_masks")
-    out = torch.zeros(n, H, W)
     if packed is None:
-        return out
+        return
     sel = [i for i in keep_idx if i < packed.shape[1]] + list(range(K, packed.shape[1]))
     if not sel:
-        return out
+        return
     union = packed[:, sel[0]].clone()
     for i in sel[1:]:
         union |= packed[:, i]
     # Chunked: one [n,1,H,W] float at 4K is several GB.
     for s in range(0, n, 16):
         m = unpack_masks(union[s:s + 16]).unsqueeze(1).float()
-        out[s:s + 16] = (F.interpolate(m, size=(H, W), mode="bilinear",
-                                       align_corners=False)[:, 0] > 0.5).float().cpu()
-    return out
+        write(s, (F.interpolate(m, size=(H, W), mode="bilinear",
+                                align_corners=False)[:, 0] > 0.5).float().cpu())
 
 
 def track(model, frames, init_masks, output_objects, annotation_idx=0,
@@ -408,23 +460,31 @@ def track(model, frames, init_masks, output_objects, annotation_idx=0,
         todo += bwd[1] - bwd[0]
     pbar = comfy.utils.ProgressBar(max(1, todo))
 
+    def channels_first(a, b):
+        # A view: slicing and movedim copy nothing.
+        return rgb3(frames[a:b]).movedim(-1, 1)
+
     with torch.inference_mode():
         if direction in ("bidirectional", "forward"):
-            out[fwd[0]:fwd[1]] = _track_pass(
-                net, frames[fwd[0]:fwd[1]], init_masks, keep_idx, device, dtype,
-                text_prompts, threshold, max_objects, detect_interval, pbar)
+            def write_fwd(i, m):
+                out[fwd[0] + i:fwd[0] + i + m.shape[0]] = m
+            _track_pass(net, channels_first(*fwd), fwd[1] - fwd[0], H, W, init_masks, keep_idx,
+                        device, dtype, text_prompts, threshold, max_objects, detect_interval,
+                        pbar, write_fwd)
         if direction in ("bidirectional", "backward") and (annotation_idx > 0 or direction == "backward"):
-            # Reversed copy of only the backward span — the forward pass above
-            # owns the annotation frame when both run.
-            rev = torch.flip(frames[bwd[0]:bwd[1]], dims=[0])
-            back = torch.flip(_track_pass(
-                net, rev, init_masks, keep_idx, device, dtype,
-                text_prompts, threshold, max_objects, detect_interval, pbar), dims=[0])
-            del rev
-            if direction == "bidirectional":
-                out[bwd[0]:annotation_idx] = back[:-1]
-            else:
-                out[bwd[0]:bwd[1]] = back
+            # Pass frame i is clip frame bwd[1]-1-i. When both directions run,
+            # the forward pass owns the annotation frame (pass frame 0).
+            skip_first = direction == "bidirectional"
+
+            def write_bwd(i, m):
+                idx = torch.arange(bwd[1] - 1 - i, bwd[1] - 1 - i - m.shape[0], -1)
+                if skip_first and i == 0:
+                    idx, m = idx[1:], m[1:]
+                if idx.numel():
+                    out[idx] = m
+            _track_pass(net, _ReversedFrames(channels_first(*bwd)), bwd[1] - bwd[0], H, W,
+                        init_masks, keep_idx, device, dtype, text_prompts, threshold,
+                        max_objects, detect_interval, pbar, write_bwd)
     return out
 
 
@@ -441,6 +501,9 @@ class FrameSource:
     """
 
     MAX_TOKENS = 8
+    #: Bit-packed masks are small per run but not per eight runs: 4K x 300
+    #: frames is ~311 MB. Past this total the oldest runs go (the newest stays).
+    MAX_BYTES = 768 * 1024 * 1024
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -455,14 +518,24 @@ class FrameSource:
             ref = lambda f=frames: f      # noqa: E731 — not weakref-able: hold it
         packed = None
         if masks is not None:
-            packed = np.packbits(masks.cpu().numpy() > 0.5, axis=-1)
+            # Packed 16 frames at a time: thresholding the whole batch first
+            # was a full-size bool copy (~2.5 GB at 4K x 300) just to pack it.
+            n = int(masks.shape[0])
+            packed = np.empty((n, int(masks.shape[1]), (int(masks.shape[2]) + 7) // 8), dtype=np.uint8)
+            for s in range(0, n, 16):
+                packed[s:s + 16] = np.packbits(masks[s:s + 16].cpu().numpy() > 0.5, axis=-1)
         with self._lock:
             self._runs[token] = {"frames": ref, "masks": packed,
                                  "width": int(frames.shape[2]), "height": int(frames.shape[1]),
                                  "count": int(frames.shape[0]), "meta": meta}
             while len(self._runs) > self.MAX_TOKENS:
                 self._runs.popitem(last=False)
+            while len(self._runs) > 1 and self._bytes() > self.MAX_BYTES:
+                self._runs.popitem(last=False)
         return token
+
+    def _bytes(self):
+        return sum(e["masks"].nbytes for e in self._runs.values() if e["masks"] is not None)
 
     def get(self, token):
         with self._lock:

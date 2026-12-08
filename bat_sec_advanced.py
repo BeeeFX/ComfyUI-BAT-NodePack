@@ -28,7 +28,10 @@ DEFAULTS = {
     "max_frames_to_track": -1,
     "mllm_memory_size": 12,
     "offload_video_to_cpu": True,
-    "auto_download": True,
+    # Off by default (Dec 2026): a 7 GB download should be a decision, and
+    # studio machines must not fetch models on their own. Workflows that saved
+    # the Advanced node with it on keep it on.
+    "auto_download": False,
 }
 
 TRACKING_DIRECTIONS = ["bidirectional", "forward", "backward"]
@@ -95,9 +98,9 @@ class BatSecAdvancedParams:
                 "auto_download": ("BOOLEAN", {
                     "default": DEFAULTS["auto_download"],
                     "tooltip": "Fetch the ~7.35GB SeC-4B-fp16 checkpoint from HuggingFace into "
-                               "models/sams when none is installed. Turn off on metered or "
-                               "air-gapped machines — the node then errors with manual "
-                               "download instructions instead.",
+                               "models/sams when none is installed (a pinned revision, checked "
+                               "against its sha256). Off by default: the node then stops with "
+                               "manual download instructions instead.",
                 }),
             }
         }

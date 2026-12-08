@@ -28,7 +28,7 @@
  */
 
 import { app } from "../../scripts/app.js";
-import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
+import { addBatDOMWidget, clampNodeSize, keepFromCore } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import {
     hdrSupported, decodeHdrTile, imageDataToSource, buildInspectBar,
@@ -250,7 +250,7 @@ function buildEditor(node) {
         const w = W("state");
         if (!w) return;
         w.value = JSON.stringify(s);
-        try { w.callback?.call(w, w.value); } catch (_) {}
+        try { w.callback?.call(w, w.value); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
         node.setDirtyCanvas?.(true, true);
     };
     const readStateWidget = () => {
@@ -344,7 +344,7 @@ function buildEditor(node) {
 
     const inspectBar = buildInspectBar({
         node,
-        storageKey: `bat_anim_grade_view_${node?.id ?? "_"}`,
+        storageKey: () => batNodeCacheKey(app, "bat_anim_grade_view", node),
         hasHdr: () => !!state.sourceHdr,
         onChange: () => { updateInspectNote(); schedulePaint(); },
     });
@@ -908,8 +908,8 @@ function buildEditor(node) {
     }
 
     root.addEventListener("keydown", (e) => {
-        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"
-            || e.target.tagName === "SELECT") return;
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+        if (e.target.tagName === "SELECT") { keepFromCore(e); return; }
         let handled = true;
         switch (e.key) {
             case " ":           togglePlay(); break;

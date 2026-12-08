@@ -225,6 +225,12 @@ def test_lists(bl):
     check("ListIndex keeps the batch dimension", tuple(out.shape) == (1, 64, 64, 3),
           f"got {tuple(out.shape)} — t[i] would give (64, 64, 3)")
     check("ListLength of a batch is its frame count", L.length(batch) == (10,))
+    try:
+        sc = I.pick(torch.tensor(3.5), 0)[0]
+        check("ListIndex on a 0-dim tensor returns it (a batch of one)",
+              sc.dim() == 0 and float(sc) == 3.5)
+    except Exception as e:
+        check("ListIndex on a 0-dim tensor returns it (a batch of one)", False, repr(e))
     joined = B.join(torch.rand(3, 64, 64, 3), torch.rand(2, 64, 64, 3))[0]
     check("join concatenates along frames", tuple(joined.shape) == (5, 64, 64, 3))
     try:
@@ -310,7 +316,6 @@ def test_migrations():
         print("  skip  (pip install quickjs)")
         return
 
-    src = open(os.path.join(PACK, "web", "bat-migrations.js"), encoding="utf-8").read()
     ctx = quickjs.Context()
     ctx.eval("""
         var __got = {};
@@ -319,7 +324,7 @@ def test_migrations():
         var queueMicrotask = function(f){ f(); };
         var setTimeout = function(){};
     """)
-    ctx.eval(src)
+    _eval_migrations(ctx)
 
     for legacy, target in EXPECTED_MIGRATIONS.items():
         got = ctx.eval(f"__got[{legacy!r}] ? __got[{legacy!r}].to : null")
@@ -534,6 +539,69 @@ def _find_qwen_config():
 
 # ─── 7. the QwenVL consolidation ─────────────────────────────────────────────
 
+def _eval_migrations(ctx, registered=None):
+    """Evaluate web/bat-migrations.js in `ctx` and run its setup() hook.
+
+    The file is an ES module (it imports `app` to register at setup time, after
+    the node types exist), so the import is stripped and `app` stubbed.
+    `registered`: the node types LiteGraph knows here, or None for no LiteGraph.
+    """
+    import json as _json
+    src = open(os.path.join(PACK, "web", "bat-migrations.js"), encoding="utf-8").read()
+    src = re.sub(r"^import .*?;\s*$", "", src, flags=re.M)
+    ctx.eval("var __ext = null; var app = {registerExtension: function(e){ __ext = e; }};")
+    if registered is not None:
+        reg = {k: {} for k in registered}
+        ctx.eval(f"globalThis.LiteGraph = {{registered_node_types: {_json.dumps(reg)}}};")
+    ctx.eval(src)
+    ctx.eval("__ext.setup();")
+
+
+def test_migrations_skip_installed():
+    """A migration whose legacy node is installed is not registered.
+
+    ETC_Core's engine offers every registered migration it finds, working node
+    or not: with comfyui_controlnet_aux installed beside BAT, every workflow
+    using Canny or DWPose asked to "replace" them on every open.
+    """
+    print("\nmigrations skip installed node types")
+    try:
+        import quickjs
+    except ImportError:
+        print("  skip  (pip install quickjs)")
+        return
+    prelude = """
+        var __got = {}; var __log = [];
+        var console = {log:function(m){ __log.push(String(m)); }, warn:function(){}};
+        var window = {ETC:{registerNodeMigration:function(m){ __got[m.from] = m; }}};
+    """
+    installed = ["CannyEdgePreprocessor", "DWPreprocessor", "AIO_Preprocessor", "Volt_VideoGridSplit",
+                 "Bat_Lines", "Bat_Pose"]
+    ctx = quickjs.Context()
+    ctx.eval(prelude)
+    _eval_migrations(ctx, registered=installed)
+    for t in installed[:4]:
+        check(f"{t} installed -> not registered", ctx.eval(f"!__got[{t!r}]"))
+    for t in ["HEDPreprocessor", "OpenposePreprocessor", "Volt_WanBatchFormat", "easy showAnything"]:
+        check(f"{t} not installed -> registered", ctx.eval(f"!!__got[{t!r}]"))
+    check("the skip is logged with the names",
+          ctx.eval("__log.some(function(l){ return /4 not registered/.test(l) && /CannyEdgePreprocessor/.test(l); })"))
+
+    ctx = quickjs.Context()
+    ctx.eval(prelude)
+    _eval_migrations(ctx, registered=None)
+    check("no LiteGraph to ask -> everything registered (old behaviour)",
+          ctx.eval("!!__got['CannyEdgePreprocessor'] && !!__got['Volt_VideoGridSplit']"))
+
+    ctx = quickjs.Context()
+    ctx.eval(prelude.replace("var window = {ETC:{registerNodeMigration:function(m){ __got[m.from] = m; }}};",
+                             "var window = {};"))
+    _eval_migrations(ctx, registered=installed)
+    check("ETC registry not up yet -> queued, still without the installed ones",
+          ctx.eval("window.ETC.pendingNodeMigrations.length > 0 && "
+                   "!window.ETC.pendingNodeMigrations.some(function(m){ return m.from === 'CannyEdgePreprocessor'; })"))
+
+
 def test_qwen_migration():
     """alexcong Qwen2.5VL -> 1038lab AILab_QwenVL_Advanced.
 
@@ -551,7 +619,6 @@ def test_qwen_migration():
         print("  skip  (pip install quickjs)")
         return
 
-    src = open(os.path.join(PACK, "web", "bat-migrations.js"), encoding="utf-8").read()
     ctx = quickjs.Context()
     ctx.eval("""
         var __got = {}; var __warn = [];
@@ -560,7 +627,7 @@ def test_qwen_migration():
         var queueMicrotask = function(f){ f(); };
         var setTimeout = function(){};
     """)
-    ctx.eval(src)
+    _eval_migrations(ctx)
 
     import json as _json
 
@@ -776,6 +843,7 @@ def main():
     test_show_js()
     test_vace_js()
     test_qwen_migration()
+    test_migrations_skip_installed()
 
     print()
     if _failures:

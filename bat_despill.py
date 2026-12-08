@@ -46,6 +46,8 @@ from collections import OrderedDict
 
 import numpy as np
 import torch
+
+from . import bat_interrupt as _interrupt
 import torch.nn.functional as F
 from PIL import Image
 
@@ -280,6 +282,9 @@ class BatDespill:
             "optional": {
                 "plate": ("IMAGE", {"tooltip": "Optional original clip, for the viewer's Plate view."}),
             },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether premultiplied / comp are read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "IMAGE", "IMAGE")
@@ -298,7 +303,8 @@ class BatDespill:
         "foreground / premultiplied / spill removed / plate, with zoom to real pixels and hold-B "
         "to compare with no despill.")
 
-    def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None):
+    def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None,
+            prompt=None):
         if alpha.dim() == 4:
             alpha = alpha[..., 0]
         if alpha.dim() == 2:
@@ -307,18 +313,38 @@ class BatDespill:
             raise ValueError(f"foreground {tuple(foreground.shape[:3])} and alpha {tuple(alpha.shape)} "
                              f"must be the same frames at the same size.")
         linear = colorspace == "linear"
-        fg = foreground[..., :3].float()
-        clean, premult, comp = [], [], []
-        for i in range(fg.shape[0]):          # per frame: a 4K batch x 3 temporaries adds up
-            c = despill(fg[i], despill_strength, screen)
+        fg = foreground[..., :3]
+        n, h, w = int(fg.shape[0]), int(fg.shape[1]), int(fg.shape[2])
+        # The three outputs are allocated once and filled frame by frame.
+        # Building per-frame lists and torch.stack-ing them held every frame
+        # twice at the end: ~60 GB at 4K x 300 frames.
+        try:
+            from .bat_prompt_hooks import output_wanted
+            want_premult, want_comp = output_wanted(prompt, 1), output_wanted(prompt, 2)
+        except Exception:          # loaded outside the package (tests)
+            want_premult = want_comp = True
+        clean = torch.empty(n, h, w, 3, dtype=torch.float32)
+        # Unread outputs are 1x1 stubs (bat_prompt_hooks keys the cache on it).
+        premult = torch.empty_like(clean) if want_premult else None
+        comp = torch.empty_like(clean) if want_comp else None
+        bar = _interrupt.progress(n)
+        for i in range(n):
+            _interrupt.check()
+            c = despill(fg[i].float(), despill_strength, screen)
             a = alpha[i].float()
-            clean.append(c)
-            premult.append(c * a.clamp(0.0, 1.0)[..., None])
-            comp.append(composite(c, a, background, linear))
+            clean[i] = c
+            if premult is not None:
+                torch.mul(c, a.clamp(0.0, 1.0)[..., None], out=premult[i])
+            if comp is not None:
+                comp[i] = composite(c, a, background, linear)
+            bar.update(1)
         token = RUNS.register(foreground, alpha, plate, linear)
-        ui = {"despill_token": [token], "w": [int(fg.shape[2])], "h": [int(fg.shape[1])],
-              "frame_count": [int(fg.shape[0])], "has_plate": [plate is not None]}
-        return {"ui": ui, "result": (torch.stack(clean), torch.stack(premult), torch.stack(comp))}
+        ui = {"despill_token": [token], "w": [w], "h": [h],
+              "frame_count": [n], "has_plate": [plate is not None]}
+        stub = torch.zeros(1, 1, 1, 3)
+        return {"ui": ui, "result": (clean,
+                                     premult if premult is not None else stub,
+                                     comp if comp is not None else stub)}
 
 
 try:

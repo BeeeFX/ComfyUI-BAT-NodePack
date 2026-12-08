@@ -206,3 +206,166 @@ export function makeScrubber(o = {}) {
         set: (v) => setValue(v, false),
     };
 }
+
+// ── frame timeline ──────────────────────────────────────────────────────────
+//
+// The same pattern shaped as a clip's frame bar: a tall hit area round a thin
+// track, a fill and a playhead. Taken from the ML Farm hub's preview player
+// (et_mlfarm #87, `web/js/player.js`), which dropped an `<input type="range">`
+// that fought the mouse in testing. What made that one reliable, and is
+// copied here:
+//   • the whole 22 px row is the target, not a 12 px thumb on a 4 px track,
+//     and a press anywhere jumps there AND starts the drag;
+//   • the pointer is captured for the gesture, so sliding off the row (or
+//     over the canvas) keeps scrubbing instead of dropping the drag;
+//   • pointerdown / pointermove stop here, so litegraph never reads the
+//     gesture as a node drag or a canvas pan;
+//   • frame f owns [f/n, (f+1)/n) of the bar and is read with floor(), never
+//     round() — round() reads the right half of every cell as the next frame,
+//     so the head jumped ahead of the hand;
+//   • while held, nothing from outside moves the head (`set` is ignored), so a
+//     slow preview catching up cannot yank it back.
+// The host decides how expensive a frame change is: `onInput` fires for each
+// new frame mid-drag (coalesce heavy work there), `onCommit` once on release.
+
+/** Frame under a pointer at `clientX` over a bar of `rect` holding `count` frames. */
+export function frameFromPosition(clientX, rect, count) {
+    const n = Math.max(1, Math.floor(Number(count)) || 1);
+    const w = Math.max(1, rect.width);
+    const t = Math.max(0, Math.min(1, (clientX - rect.left) / w));
+    return Math.min(n - 1, Math.floor(t * n));
+}
+
+/**
+ * Build a frame timeline.
+ *
+ * @param {object} o
+ *   count        frames in the clip (0 = unknown; the bar is then inert)
+ *   value        starting frame
+ *   onInput      (frame) => void, each time the frame changes during a gesture
+ *   onCommit     (frame) => void, once the gesture (or a key press) ends
+ *   title        tooltip; the gesture list is appended to it
+ * @returns {{el: HTMLElement, get: Function, set: Function, setCount: Function,
+ *            setDisabled: Function, dragging: boolean}}
+ */
+export function makeFrameTimeline(o = {}) {
+    let count = Math.max(0, Math.floor(Number(o.count)) || 0);
+    let value = Math.max(0, Math.floor(Number(o.value)) || 0);
+    let disabled = false;
+    let dragging = false;
+
+    const el = document.createElement("div");
+    el.tabIndex = 0;
+    el.style.cssText = `position:relative; flex:1 1 auto; min-width:60px; height:22px;
+        display:flex; align-items:center; cursor:pointer; user-select:none;
+        touch-action:none; outline:none;`;
+    el.title = (o.title ? o.title + "\n\n" : "")
+        + "Click or drag anywhere on the bar. Arrows step a frame when focused "
+        + "(shift: 10), Home / End jump to the ends.";
+
+    const track = document.createElement("div");
+    track.style.cssText = `position:relative; width:100%; height:6px; border-radius:3px;
+        background:#2a2a2a; pointer-events:none;`;
+    const fill = document.createElement("div");
+    fill.style.cssText = `position:absolute; left:0; top:0; bottom:0; border-radius:3px;
+        background:#1f5f8b; pointer-events:none;`;
+    const head = document.createElement("div");
+    head.style.cssText = `position:absolute; top:50%; left:0; width:12px; height:12px;
+        border-radius:50%; background:#5dade2; transform:translate(-50%, -50%);
+        box-shadow:0 0 0 2px #1b1b1b; pointer-events:none;`;
+    track.append(fill, head);
+    el.append(track);
+
+    const clamp = (f) => Math.max(0, Math.min(Math.max(0, count - 1), Math.floor(Number(f)) || 0));
+
+    function paint() {
+        // The head sits in the middle of its frame's cell, so frame 0 and the
+        // last frame are reachable without pinning the pointer to an edge.
+        const pct = count > 0 ? Math.min(100, ((value + 0.5) / count) * 100) : 0;
+        fill.style.width = `${pct}%`;
+        head.style.left = `${pct}%`;
+        el.style.opacity = disabled ? "0.45" : "";
+        el.style.cursor = disabled ? "default" : "pointer";
+        el.setAttribute("aria-valuenow", String(value));
+    }
+
+    function setFrame(f, fireInput) {
+        const next = clamp(f);
+        if (next === value) return;
+        value = next;
+        paint();
+        if (fireInput) o.onInput?.(value);
+    }
+
+    el.setAttribute("role", "slider");
+    el.setAttribute("aria-valuemin", "0");
+    el.addEventListener("pointerdown", (e) => {
+        // Stopped even when inert: a press on the bar is never a node drag.
+        e.stopPropagation();
+        if (disabled || e.button !== 0) return;
+        e.preventDefault();
+        dragging = true;
+        try { el.setPointerCapture(e.pointerId); } catch (_) { /* synthetic event */ }
+        el.focus({ preventScroll: true });       // arrows work straight after
+        setFrame(frameFromPosition(e.clientX, el.getBoundingClientRect(), count), true);
+    });
+
+    el.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        e.stopPropagation();
+        e.preventDefault();
+        setFrame(frameFromPosition(e.clientX, el.getBoundingClientRect(), count), true);
+    });
+
+    const end = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { el.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+        o.onCommit?.(value);
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    // Capture can also be taken away (the element re-mounted, a dialog opened).
+    el.addEventListener("lostpointercapture", end);
+
+    el.addEventListener("keydown", (e) => {
+        if (disabled) return;
+        const mult = e.shiftKey ? 10 : 1;
+        let next;
+        if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = value - mult;
+        else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = value + mult;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = count - 1;
+        else return;
+        // Kept from ComfyUI's own shortcuts while the bar has the focus.
+        e.stopPropagation();
+        e.preventDefault();
+        setFrame(next, true);
+        o.onCommit?.(value);
+    });
+    el.addEventListener("focus", () => { head.style.boxShadow = "0 0 0 2px #2e86c1"; });
+    el.addEventListener("blur", () => { head.style.boxShadow = "0 0 0 2px #1b1b1b"; });
+
+    paint();
+    return {
+        el,
+        get: () => value,
+        /** Set without firing onInput — for syncing from outside. Ignored
+         *  mid-drag: the hand owns the head until it lets go. */
+        set: (f) => { if (!dragging) setFrame(f, false); },
+        setCount: (n) => {
+            const next = Math.max(0, Math.floor(Number(n)) || 0);
+            if (next === count) return;
+            count = next;
+            el.setAttribute("aria-valuemax", String(Math.max(0, count - 1)));
+            value = clamp(value);
+            paint();
+        },
+        setDisabled: (b) => {
+            if (!!b === disabled) return;
+            disabled = !!b;
+            paint();
+        },
+        get dragging() { return dragging; },
+    };
+}

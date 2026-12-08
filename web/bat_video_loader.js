@@ -233,11 +233,14 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
             const trackY = tlMidY - 4;
             const trackH = 8;
 
-            // Background track
-            ctx.fillStyle = TRACK_BG;
-            ctx.beginPath();
-            ctx.roundRect(L.left, trackY, L.inner, trackH, 3);
-            ctx.fill();
+            // Background track. Not drawn without a video: the hint below
+            // sits where it would be, and the track used to strike through it.
+            if (st.frameCount) {
+                ctx.fillStyle = TRACK_BG;
+                ctx.beginPath();
+                ctx.roundRect(L.left, trackY, L.inner, trackH, 3);
+                ctx.fill();
+            }
 
             if (st.frameCount > 1) {
                 // Tick marks
@@ -301,8 +304,8 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
                         { font: "11px monospace", borderColor: "#aaa" }
                     );
                 }
-            } else {
-                ctx.fillStyle = "#666";
+            } else if (!st.frameCount) {
+                ctx.fillStyle = "#888";
                 ctx.font = "11px sans-serif";
                 ctx.textAlign = "center";
                 ctx.textBaseline = "middle";
@@ -348,7 +351,8 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
             ctx.font = "11px sans-serif";
             ctx.textAlign = "right";
             ctx.textBaseline = "middle";
-            ctx.fillText(parts.join("  ·  "), L.right, ctlMidY);
+            // No video: "0f" says nothing.
+            if (st.frameCount) ctx.fillText(parts.join("  ·  "), L.right, ctlMidY);
         },
 
         // Resolve the select_every_nth widget's current value (if the node
@@ -389,7 +393,9 @@ function makeTrimWidget(node, startIntWidget, endIntWidget) {
                 padX: 5, padY: 2,
             });
 
-            // Frame + timecode pills bottom-left
+            // Frame + timecode pills bottom-left. Not without a video: the
+            // OUT thumbnail read "f -1 / -1f" (end_frame -1 = "to the end").
+            if (!st.frameCount) return;
             const pillY1 = y + th - 22;
             const pillY2 = y + th - 6;
             drawPill(ctx, x + 6, pillY1, `f ${frameIdx}`, {
@@ -779,7 +785,11 @@ async function fetchVideoInfo(node) {
         // the last frame so the slider reflects the actual range used at
         // execute time.
         if (trimW._end < 0 || trimW._end >= st.frameCount) trimW._end = st.frameCount - 1;
-        if (trimW._start < 0 || trimW._start >= st.frameCount) trimW._start = 0;
+        // A start past the end becomes the LAST frame, which is what the
+        // backend loads for it; resetting it to 0 showed a 0-11 trim while the
+        // run returned frame 11 only.
+        if (trimW._start < 0) trimW._start = 0;
+        else if (trimW._start >= st.frameCount) trimW._start = st.frameCount - 1;
         if (trimW._end < trimW._start) trimW._end = trimW._start;
         // Force thumbnail refresh (file may have changed under us).
         st.startImg = null; st.endImg = null;
@@ -1119,7 +1129,11 @@ function selectedTrimWidget() {
 
 window.addEventListener("keydown", (e) => {
     const tag = e.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    // Chords belong to the app: with one Video Loader selected, Ctrl+, (core
+    // Settings) and Ctrl+O (Open Workflow) used to land here as "," / "o" and
+    // be swallowed.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tw = selectedTrimWidget();
     if (!tw) return;
     const st = tw._trim;
@@ -1134,11 +1148,15 @@ window.addEventListener("keydown", (e) => {
         case ".":          nudgeHandle(tw, st.lastTouched, +1);   break;
         case "Home":       commitFrame(tw, st.lastTouched, 0); finalize(); break;
         case "End":        commitFrame(tw, st.lastTouched, st.frameCount - 1); finalize(); break;
+        // I / O only mean something with the pointer over the timeline;
+        // otherwise let the key through instead of eating it.
         case "i": case "I":
             if (st.hoverFrame != null) { commitFrame(tw, "start", st.hoverFrame); finalize("start"); }
+            else handled = false;
             break;
         case "o": case "O":
             if (st.hoverFrame != null) { commitFrame(tw, "end", st.hoverFrame); finalize("end"); }
+            else handled = false;
             break;
         default: handled = false;
     }
@@ -1159,6 +1177,29 @@ app.registerExtension({
     name: "BAT.VideoLoader",
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== NODE_TYPE) return;
+
+        // A run that loaded something other than what was asked (start_frame
+        // past the end gives the last frame only) says so, naming the node.
+        const onExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message) {
+            const r = onExecuted ? onExecuted.apply(this, arguments) : undefined;
+            const w = message?.bat_warning;
+            const text = Array.isArray(w) ? w.join(" ") : w;
+            if (text) {
+                try {
+                    app.extensionManager?.toast?.add?.({
+                        severity: "warn",
+                        // The node's own title only when the artist renamed it:
+                        // a fresh node's title IS "🦇 Video Loader".
+                        summary: (this.title && !/Video Loader$/.test(this.title))
+                            ? `🦇 Video Loader · ${this.title}` : "🦇 Video Loader",
+                        detail: text, life: 8000,
+                    });
+                } catch (_) { /* no toast service: the console line below stays */ }
+                console.warn(`[Bat_VideoLoader #${this.id}] ${text}`);
+            }
+            return r;
+        };
 
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
@@ -1193,12 +1234,19 @@ app.registerExtension({
 
             const self = this;
             const refreshAfterTyped = (which) => {
-                if (startInt && endInt && startInt.value > endInt.value) {
+                // end_frame -1 is the backend's "to the last frame". It used
+                // to be clamped up to 0 (a one-frame load), and while it was
+                // -1 any typed start collapsed both to 0. Show it as the last
+                // frame when the clip is known, as loading does; keep -1 and
+                // skip the ordering while it isn't.
+                const fc = self.widgets?.find(w => w.type === "BAT.TRIM")?._trim?.frameCount || 0;
+                if (endInt && endInt.value < 0) endInt.value = fc > 0 ? fc - 1 : -1;
+                const openEnd = !!endInt && endInt.value < 0;
+                if (startInt && endInt && !openEnd && startInt.value > endInt.value) {
                     if (which === "start") startInt.value = endInt.value;
                     else                   endInt.value   = startInt.value;
                 }
                 if (startInt && startInt.value < 0) startInt.value = 0;
-                if (endInt   && endInt.value   < 0) endInt.value   = 0;
                 redrawTrim(self, self.widgets?.find(w => w.name === "trim"));
                 syncPreviewRange(self);
                 debouncedFetchStart(self);
@@ -1267,10 +1315,13 @@ app.registerExtension({
             // floor applies — without it a fresh node opened at the default
             // ~250px, too narrow for the trim controls.
             if (!vueNodesEnabled()) {
+                // computeSize() already counts the preview widget (its min
+                // height is VIDEO_PANE_H); adding it again opened every new
+                // node with a pane's worth of empty black below the player.
                 const computed = this.computeSize();
                 this.size = [
                     Math.max(420, this.size[0] || 0, computed[0]),
-                    computed[1] + VIDEO_PANE_H,
+                    computed[1],
                 ];
                 this.setDirtyCanvas?.(true, true);
             } else {

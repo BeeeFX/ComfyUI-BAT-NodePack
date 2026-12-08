@@ -35,7 +35,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from .bat_crop import _broadcast_mask_to_n
+from .bat_crop import _broadcast_mask_to_n, _mask_batch
 from .bat_hdr_preview import hdr_tile
 from .bat_ui_ref import stash_ui
 
@@ -49,6 +49,12 @@ def _first(t: torch.Tensor) -> torch.Tensor:
 
 def _b64_jpeg(arr_hwc: np.ndarray, max_dim: int = 384, quality: int = 80) -> str:
     """Downscaled base64 JPEG of an (H,W,3) uint8 numpy array."""
+    # Pillow 13 refuses mode "RGB" for an RGBA or 1-channel array (older
+    # Pillow scrambled the preview instead): keep the colour channels, or
+    # show a single channel as grey.
+    if arr_hwc.shape[-1] != 3:
+        arr_hwc = (arr_hwc[..., :3] if arr_hwc.shape[-1] > 3
+                   else np.repeat(arr_hwc[..., :1], 3, axis=-1))
     im = Image.fromarray(arr_hwc, "RGB")
     if max(im.size) > max_dim:
         r = max_dim / max(im.size)
@@ -199,6 +205,7 @@ class BatGrade:
     def grade(self, image, blackpoint, whitepoint, lift, gain, multiply,
               offset, gamma, clamp_white, clamp_black, preview_frame=0, mask=None,
               lift_mode="nuke"):
+        mask = _mask_batch(mask)
         out = _apply_grade(
             image=image,
             mask=mask,
@@ -242,7 +249,11 @@ class BatGrade:
             # Same-frame index for the mask, again clamped to its own
             # batch length (mask may be a single-frame mask used across
             # the whole batch).
-            midx = max(0, min(int(preview_frame), mask.shape[0] - 1))
+            # From idx, not preview_frame: past the end of the image batch the
+            # preview shows image frame n-1, and the render pairs that frame
+            # with mask frame min(n-1, M-1) (_broadcast_mask_to_n), not with
+            # mask frame preview_frame.
+            midx = max(0, min(idx, mask.shape[0] - 1))
             preview_mask = mask[midx:midx + 1]
             mask_u8 = (preview_mask[0].clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
             ui["input_mask"] = [_b64_png_l(mask_u8)]

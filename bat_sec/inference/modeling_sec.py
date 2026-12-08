@@ -56,6 +56,21 @@ logger = logging.get_logger(__name__)
 # Debug logging control - disabled by default, enable with SEC_DEBUG=true environment variable
 DEBUG_SEC = os.getenv("SEC_DEBUG", "false").lower() == "true"
 
+def evict_frame_cache(frame_cache, frame_idx, reverse, keep=(), window=5):
+    """Drop cached frames the propagation loop can no longer reuse.
+
+    BAT fix (Dec 2026). Upstream deleted ``min(frame_cache)`` once it was more
+    than five frames behind. Going forward that is the oldest frame; going
+    backward it is the NEWEST one, never "behind", so a backward pass kept
+    every frame it touched: ~7.5 GB of full-resolution PIL images for 300
+    frames of 4K. Keep only frames within ``window`` of the current one, plus
+    ``keep`` (the MLLM memory frames, which are re-read on a scene change).
+    """
+    keep = set(keep)
+    for k in [k for k in frame_cache if abs(k - frame_idx) > window and k not in keep]:
+        del frame_cache[k]
+
+
 def version_cmp(v1, v2, op='eq'):
     import operator
 
@@ -584,10 +599,20 @@ class SeCModel(PreTrainedModel):
                     frame_cache[frame_idx] = Image.open(video_paths[frame_idx]).convert('RGB')
                 current_img = frame_cache[frame_idx]
 
-                if frame_idx - 1 not in frame_cache:
-                    frame_cache[frame_idx - 1] = Image.open(video_paths[frame_idx-1]).convert('RGB')
-                last_img = frame_cache[frame_idx - 1]
-                flags = [is_scene_change_hsv(current_img, last_img)]
+                # BAT fix (Dec 2026): compare with the frame processed just
+                # BEFORE this one. Upstream always used frame_idx - 1, which
+                # going backward is the frame processed NEXT: the re-grounding
+                # fired one frame early and missed the first frame of the new
+                # shot, so backward passes crossed cuts like plain SAM2. At
+                # frame 0 it also read video_paths[-1], the clip's last frame.
+                prev_idx = frame_idx + 1 if reverse else frame_idx - 1
+                if 0 <= prev_idx < len(video_paths):
+                    if prev_idx not in frame_cache:
+                        frame_cache[prev_idx] = Image.open(video_paths[prev_idx]).convert('RGB')
+                    last_img = frame_cache[prev_idx]
+                    flags = [is_scene_change_hsv(current_img, last_img)]
+                else:
+                    flags = [False]
                 if len(mllm_memory) > mllm_memory_size:
                     _mllm_memory = [mllm_memory[0]] + mllm_memory[-(mllm_memory_size-1):]
                 else:
@@ -641,14 +666,17 @@ class SeCModel(PreTrainedModel):
                     frame_idx,
                     (video_res_masks[0] > 0.0).cpu().numpy()
                 ))
+                # BAT fix: only the first entry and the last ones are ever
+                # read (see `_mllm_memory` above); each entry is a full-res mask.
+                if len(mllm_memory) > mllm_memory_size + 1:
+                    del mllm_memory[1:len(mllm_memory) - mllm_memory_size]
             elif _update_flag and (video_res_masks[0] > 0.0).sum() != 0:
                 if DEBUG_SEC:
                     print(f"[MLLM-DEBUG] Frame {frame_idx}: Memory NOT updated (score {obj_score:.4f} <= 1.0 threshold)")
 
             if len(frame_cache) > 10:
-                oldest_frame = min(frame_cache.keys())
-                if oldest_frame < frame_idx - 5:
-                    del frame_cache[oldest_frame]
+                evict_frame_cache(frame_cache, frame_idx, reverse,
+                                  keep=[i for i, _ in mllm_memory])
 
             yield frame_idx, obj_ids, video_res_masks
         

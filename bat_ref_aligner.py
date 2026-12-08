@@ -13,6 +13,7 @@ a single affine grid_sample.
 """
 
 import base64
+import logging
 from io import BytesIO
 
 import numpy as np
@@ -20,6 +21,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
+from .bat_crop import _mask_batch
 from .bat_ui_ref import stash_ui
 
 
@@ -35,12 +37,21 @@ def _parse_rgb(s, default=(0.5, 0.5, 0.5)):
             return tuple(min(1.0, max(0.0, p / 255.0)) for p in parts[:3])
     except Exception:
         pass
+    # A typo used to fall back to grey with no word anywhere.
+    logging.getLogger("BAT").warning(
+        "[Bat_RefAligner] bg_color %r is not R,G,B (0-255); using mid grey", s)
     return default
 
 
 def _b64_jpeg(img_1hwc, max_dim=1024, quality=80):
     """Downscaled base64 JPEG of a (1,H,W,3) float tensor for the editor."""
     arr = (img_1hwc[0].clamp(0, 1).cpu().numpy() * 255.0).astype(np.uint8)
+    # Pillow 13 refuses mode "RGB" for an RGBA or 1-channel array (older
+    # Pillow scrambled the preview instead): keep the colour channels, or
+    # show a single channel as grey.
+    if arr.shape[-1] != 3:
+        arr = (arr[..., :3] if arr.shape[-1] > 3
+                   else np.repeat(arr[..., :1], 3, axis=-1))
     im = Image.fromarray(arr, "RGB")
     if max(im.size) > max_dim:
         r = max_dim / max(im.size)
@@ -60,6 +71,8 @@ def _b64_png_rgba(img_1hwc, alpha_1chw, max_dim=1024):
     artist sees in the preview matches the output.
     """
     arr = (img_1hwc[0].clamp(0, 1).cpu().numpy() * 255.0).astype(np.uint8)  # (H,W,3)
+    if arr.shape[-1] != 3:                    # a 1-channel reference: show it grey
+        arr = arr[..., :3] if arr.shape[-1] > 3 else np.repeat(arr[..., :1], 3, axis=-1)
     a_t = alpha_1chw[0, 0].clamp(0, 1).cpu().numpy()                        # (H,W)
     # alpha may already match (the common case), but stay defensive against
     # callers passing a mask of a different shape.
@@ -130,7 +143,7 @@ class RefAligner:
         # Reference alpha: explicit MASK input wins, else the reference's own
         # 4th channel if present, else fully opaque.
         if mask is not None:
-            m = _first(mask).to(dtype)            # (1,mh,mw)
+            m = _first(_mask_batch(mask)).to(dtype)            # (1,mh,mw)
             alpha_src = m.unsqueeze(1)            # (1,1,mh,mw)
             if alpha_src.shape[-2:] != (rh, rw):
                 alpha_src = F.interpolate(alpha_src, size=(rh, rw),

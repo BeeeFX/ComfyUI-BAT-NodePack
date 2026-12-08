@@ -107,7 +107,7 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 
 | Display name                  | Category           | What it does |
 |-------------------------------|--------------------|---|
-| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0). The viewport has a scrubber; after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
+| 🦇 **SAM 3.1 Segmenter**      | `BAT/Segmentation` | Click or describe an object, watch the mask follow your hand, track it through the clip. Runs on ComfyUI core's own SAM 3 / 3.1 (`comfy/ldm/sam3`) — nothing vendored, nothing pip-installed — with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints` ([Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1), Meta SAM Licence: commercial use allowed, military / weapons / ITAR uses prohibited). **Click mode**: click = object, right-click = not object, drag = box; each edit re-segments the annotation frame in ~20 ms once the frame is encoded (~120–330 ms the first time), because the server keeps the frame's backbone output and only re-runs the decoder. **Text mode**: type `person` (or `person, dog`) and every match appears numbered on the frame within ~0.5 s; click one to keep or drop it. `detect_new_objects` keeps looking for the prompt while tracking, so people who walk in later join the mask — dropped matches are tracked too, invisibly, precisely so re-detection can't re-add them. One mask out per node: the clicked object, or every kept match merged. Tracks both ways from `frame_index_select` (core only goes forwards from frame 0); the backward pass runs on a reversed *view* (`_ReversedFrames`: core's tracker only reads `.shape`/`.device`/`.dtype` and one-frame slices) and writes straight into the output, so no copy of the clip is made (was +2.8 GB on a 3 GB clip, now +0.6 GB; masks bit-identical). The run registry caps its bit-packed masks at 768 MB, newest run always kept. The viewport has a scrubber (`bat_scrub.js`'s frame timeline: grab anywhere on the bar, the drag holds when the pointer leaves it, and only one frame load runs at a time while you drag); after a run, or **▶ Track**, it shows the tracked mask on every frame. ▶ Track queues a trimmed prompt — the node, its upstream, and the internal `Bat_Sam31TrackSink` output node — as a normal job, so ComfyUI's cache hands the result to the next full queue run instead of tracking twice. The run's `ui` carries a token, never pixels: frames come from `/bat/sam31/frame` on demand, from a **weak** reference to the upstream batch, so nothing image-sized lands in ComfyUI's history. Live routes return 409 while any job executes (the executor owns the GPU). Text detections deliberately skip core's per-instance crop refine: 13× the time (2.9 s vs 0.19 s for 11 people) for IoU 0.976–0.999 against unrefined. Optional **🦇 SAM 3.1 Advanced Params** (model, direction, threshold, max objects, detect interval, frame limit, click refine passes). Measured against SeC on the same 1080p clip (A5000): identical inside a shot (IoU 0.97–0.99), 6× faster load, 2.3 GB vs 8.7 GB VRAM — but across hard edit cuts SeC re-finds the object and SAM 3.1 loses it, so 🦇 SeC Segmenter stays for cut-heavy material. Built for Nodes 1.0 and 2.0 via `addBatDOMWidget`. |
 
 ### VACE
 
@@ -128,8 +128,8 @@ the loop pins first if any are set, and leaves fullscreen otherwise.
 
 | Display name                  | Category       | What it does |
 |-------------------------------|----------------|---|
-| 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. |
-| 🦇 **BAT Frame Picker**       | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
+| 🦇 **Points Editor**          | `BAT/editors`  | In-node 2D points editor with image backdrop, point labels, multiple colour groups, and JSON serialisation. Used upstream of any node that wants explicit (x, y) point sets — typically ControlNet OpenPose / face-region nudging / per-region prompt masks. A box with no points is a valid prompt (SAM takes it); only an empty canvas stops the run. |
+| 🦇 **Frame Picker**           | `BAT/editors`  | Contact-sheet grid of every frame in a video *or* a `####` frame sequence, with filesystem autocomplete on the path. Click a cell to pick it; only that one frame is decoded at full resolution, so scrubbing a heavy EXR sequence stays cheap. |
 | 🦇 **Filename Prefix**        | `BAT/io`       | Builds output filename prefixes from workflow context, for consistent naming across a render. |
 
 ### Workflow / graph tools
@@ -209,14 +209,14 @@ is something core does *not* cover — nothing here duplicates a core node.
 |------------------------------|---------------|---|
 | 🦇 **Show Any**              | `BAT/Logic`   | Prints any value on the node face **and passes it through unchanged**, so it can sit inline on a wire — core's `PreviewAny` outputs the *rendering* of its input, not the input, so it cannot. Tensors are summarised (`Tensor(48x1080x1920x3) float32 cuda:0`) rather than dumped, also inside a dict such as a LATENT. Never errors when there is nothing to show; see *Parked and empty readouts* below. |
 | 🦇 **Show Tensor Shape**     | `BAT/Logic`   | Shape, layout (`batch 48 · 1920x1080 · 3 ch`), dtype, device, value range, mean and memory size — recursing into lists and dicts, so 🦇 Loader's `layers` output can be inspected in one node. Passes the value through and also emits the report as a STRING. Same empty-value and parking behaviour as Show Any. |
-| 🦇 **Convert Any**           | `BAT/Convert` | any → STRING / INT / FLOAT / BOOLEAN, picked on the node. Handles the cases `int()` and `bool()` get wrong: `"3.7"` → `3`, and `"false"` / `"0"` / `"no"` → `False` (plain `bool("False")` is `True`). |
+| 🦇 **Convert Any**           | `BAT/Convert` | any → STRING / INT / FLOAT / BOOLEAN, picked on the node. Handles the cases `int()` and `bool()` get wrong: `"3.7"` → `3`, and `"false"` / `"0"` / `"no"` → `False` (plain `bool("False")` is `True`). Numpy numbers and one-element tensors are read as their value. |
 | 🦇 **Any to String**         | `BAT/Convert` | Renders any value as text — `auto` (readable summary), `json`, or `repr` for debugging exact types. Tensors are summarised by shape and range rather than dumped, so a frame batch can't flood the graph. |
 | 🦇 **Number to String**      | `BAT/Convert` | Formats a number as text with zero-padding, fixed precision and affixes: `42` → `0042`, `3` → `v003`, `3.14159` → `3.14`. Padding applies to the integer part only, and a negative keeps its sign outside the zeros (`-0007`). This is the frame-number / version-string node. |
 | 🦇 **Compare**               | `BAT/Logic`   | Two values and an operator → BOOLEAN, for driving a switch off a frame count or a resolution. Core only compares strings. Twelve operators, including the four zero-comparisons (`a > 0`, `a <= 0`, `b > 0`, `b <= 0`) carried over so migrated nodes keep their setting. |
 | 🦇 **Index Switch**          | `BAT/Logic`   | Pass through one of **ten** inputs, chosen by an integer. Core's switch is binary, so choosing between five loaders otherwise takes four chained If/Else nodes. The inputs are **lazy**: the branches you didn't select are never executed, not executed-and-discarded. |
-| 🦇 **List Length**           | `BAT/Logic`   | Item count of a batch, list or string. An image batch reports its frame count. |
-| 🦇 **List Index**            | `BAT/Logic`   | Item N of a batch or list; negative counts from the end. An image batch **keeps its batch dimension**, so the result is still a valid IMAGE. |
-| 🦇 **List Batch**            | `BAT/Logic`   | Joins two batches or lists. Image batches concatenate along frames and must agree on resolution and channel count — mismatches name both shapes rather than failing deep inside torch. |
+| 🦇 **List Length**           | `BAT/Logic`   | Item count of a batch, list or string. An image batch reports its frame count; a LATENT its number of samples. |
+| 🦇 **List Index**            | `BAT/Logic`   | Item N of a batch or list; negative counts from the end. An image batch **keeps its batch dimension**, so the result is still a valid IMAGE; a LATENT stays a LATENT (with that sample's `noise_mask` / `batch_index`). |
+| 🦇 **List Batch**            | `BAT/Logic`   | Joins two batches, lists or LATENTs. Image batches concatenate along frames and must agree on resolution and channel count — mismatches name both shapes rather than failing deep inside torch. |
 
 **Parked and empty readouts.** A display node has to be an `OUTPUT_NODE`,
 or a dead-end readout would never execute at all. But output nodes are
@@ -489,6 +489,38 @@ back to a full queue, both risk rendering something nobody looked at.
 
 ---
 
+## Memory and Cancel
+
+Long batches are where nodes run out of RAM or ignore Cancel, so the pack
+follows a few rules (applied pack-wide in December 2026, each one checked
+bit-identical against the previous output):
+
+- **Allocate outputs once and fill them.** Building per-frame lists and
+  `torch.stack` / `torch.cat`-ing them holds the clip twice at the end
+  (Despill, Uncrop animated, Animated Grade). Blend only where a mask is
+  non-zero, in place on the output copy (Uncrop: was ~5x the plate). Divide /
+  premultiply in place or a few frames at a time (Grid Merge, VACE Batch Tool).
+- **Poll Cancel and report progress per frame or chunk:**
+  `bat_interrupt.check()` and `bat_interrupt.progress(total).update(k)` (both
+  no-ops outside ComfyUI). Despill, Roto, Uncrop animated, Animated Grade, and
+  before them Advanced Blend.
+- **Skip outputs nothing reads.** `bat_prompt_hooks` stamps each pruning
+  node's inputs with what is wired, so the cache stays correct; new nodes
+  read it with `output_wanted(prompt, slot)` and declare only the hidden
+  `PROMPT`, never `UNIQUE_ID` (that puts the node id in the cache key, so a
+  paste re-runs the node and everything after it). Crop / Animated Crop
+  `rect_mask`, Batch Format's grey `control_video`, the SeC / SAM 3.1 `preview`
+  overlay, Merge Mattes' debug outputs and Despill's `premultiplied` / `comp`
+  are 1x1 stubs when unwired. SAM 3.1's ▶ Track sink reads `preview` exactly
+  when the full graph does, so its trimmed prompt and the next full queue share
+  one cache key.
+- **Thumbnail strips** for the canvas editors (Roto, Animated Crop, Animated
+  Grade) come from `bat_strip.preview_strip`: shrunk on torch, encoded on a few
+  threads, and reused while the input batch is the same tensor (an edit no
+  longer re-encodes 240 JPEGs).
+- **Cryptomatte ranks** are read as (id, coverage) channel-pair views; the split
+  fourth channel is paired with its `*_alpha` instead of concatenated.
+
 ## Shared frontend modules
 
 These modules under `web/` are shared by the canvas editors rather than
@@ -498,6 +530,11 @@ duplicated per node:
   upstream to a file-backed loader and maps a batch index to the file frame
   through each loader's trim maths. Shared by the SeC and SAM 3.1 segmenters;
   `tests/verify_sec_frame_bounds.py` checks the maths against the loaders.
+  When none of that reaches a picture (an unknown loader, a VRI, a generated
+  batch, a subgraph input), both get one from a run with no prompt: SAM 3.1
+  returns an empty mask with the clip's token, and SeC sends its preview strip
+  to the editor (a hand-sent "executed" message) and then stops with "No usable
+  prompt", before it loads the model.
 - **`bat_zoom_control.js`** — display-only zoom + pan for the on-node
   preview, so you can pull back and work on a crop or roto that extends past
   the frame edge. Purely a view transform; the backend only ever sees widget
@@ -527,6 +564,14 @@ duplicated per node:
   immune to the graph zoom; Nodes 1.0 CSS-transforms DOM widgets by the canvas
   scale, so a control working in raw pixels would drift as you zoom. Nine files
   in the pack still use a native range and would all benefit.
+  `makeFrameTimeline` is the same pattern shaped as a clip's frame bar (a 22 px
+  hit area round a thin track, a fill and a playhead), taken from the ML Farm
+  hub's preview player, which dropped a native range for the same reasons.
+  Frame f owns [f/n, (f+1)/n) of the bar and is read with `floor()`: `round()`
+  reads the right half of each cell as the next frame, so the head ran ahead
+  of the hand. While the bar is held, `set()` from outside is ignored, so a
+  slow preview catching up cannot pull the head back. Used by the SAM 3.1
+  Segmenter.
 - **`bat_blend_modes.js`** (with `bat_blend_modes.py`) — the W3C/Photoshop blend
   modes, separable and non-separable, as the single source for both sides. Two
   things in there look like mistakes and are not: the non-separable four use luma
@@ -628,7 +673,11 @@ python tests/verify_fullscreen.py
 python tests/verify_profiler.py
 python tests/verify_utility_nodes.py
 python tests/verify_show_any.py
+python tests/verify_ram_cancel.py          # Cancel per frame, in-place blends, strip reuse, pruned outputs
+python tests/verify_edge_inputs.py         # empty batches, LATENTs in the list nodes, numpy numbers, box-only prompts
 python tests/verify_sec_frame_bounds.py
+python tests/verify_sec_frame_cache.py     # backward-pass frame cache stays small
+python tests/verify_sam31_track.py         # tracking ranges vs the old implementation, stub net, CPU
 python tests/verify_sam31_web.py
 python tests/verify_matte_temporal_smooth.py [PLATE_DIR ALPHA_NPZ]
 python tests/verify_despill.py
@@ -831,6 +880,15 @@ with a separate ETC suite migration tool. Without that companion tool
 installed the shim no-ops silently; you'd need to drop the new BAT nodes
 in by hand.
 
+A migration is only registered when its legacy node type is **not installed**
+in that ComfyUI. The migration tool offers every registered migration it finds
+in a graph, working node or not, so with `comfyui_controlnet_aux` installed
+beside BAT every workflow using Canny, LineArt or DWPose asked to "replace"
+nodes that ran fine, on every open. The check runs in the extension's `setup`
+hook, after the frontend has registered the node types and before the first
+workflow loads; the browser console lists the migrations it left out. Remove
+the old pack and the offer appears.
+
 For fresh installs (the vast majority of public users) none of this
 matters — just install and add nodes as usual.
 
@@ -901,7 +959,7 @@ the ones that would corrupt a graph if they regressed.
 **🦇 VRI Frame Picker** (`Bat_VriPicker`) has been removed. It was tied to
 VRI (Volt Resource Identifier) pipeline paths, which meant nothing outside
 our studio setup; that version now lives in the internal ETC suite. The
-replacement here is **🦇 BAT Frame Picker** (`Bat_FramePicker`) — same
+replacement here is **🦇 Frame Picker** (`Bat_FramePicker`) — same
 contact-sheet UI, but driven by an ordinary filesystem path or `####`
 sequence pattern, so it works on any machine.
 

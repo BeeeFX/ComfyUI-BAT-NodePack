@@ -50,7 +50,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from . import bat_sam31_runtime as rt
-from .bat_sec_runtime import MASK_PREVIEW_DEFAULT, MASK_PREVIEW_MODES, draw_mask_overlay
+from .bat_sec_runtime import MASK_PREVIEW_DEFAULT, MASK_PREVIEW_MODES, preview_output
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +111,14 @@ def _mask_seed(input_mask, index, height, width):
     """Pick the annotation frame's mask out of an optional MASK input."""
     if input_mask is None:
         return None
-    m = input_mask if input_mask.ndim == 3 else input_mask.unsqueeze(0)
+    m = input_mask
+    if m.ndim == 4:
+        # A MASK that picked up a channel axis on the way ([B,H,W,1] from an
+        # image-to-mask, [B,1,H,W] from a torch node): drop it. Unsqueezing it
+        # made a 5-D tensor and interpolate failed.
+        m = m[..., 0] if m.shape[-1] == 1 else m[:, 0]
+    elif m.ndim == 2:
+        m = m.unsqueeze(0)
     m = m[min(index, m.shape[0] - 1)].float()
     if m.shape != (height, width):
         m = F.interpolate(m[None, None], size=(height, width), mode="bilinear", align_corners=False)[0, 0]
@@ -164,6 +171,9 @@ class BatSam31Segmenter:
                     "tooltip": "Optional 🦇 SAM 3.1 Advanced Params node. Unconnected = defaults.",
                 }),
             },
+            # Only PROMPT (never UNIQUE_ID, which would key the cache on the
+            # node id): tells the node whether `preview` is read.
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("MASK", "IMAGE")
@@ -192,7 +202,8 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
 """
 
     def segment(self, frames, mode, text_prompt, frame_index_select, detect_new_objects,
-                mask_preview=MASK_PREVIEW_DEFAULT, prompt_state="", input_mask=None, advanced=None):
+                mask_preview=MASK_PREVIEW_DEFAULT, prompt_state="", input_mask=None, advanced=None,
+                prompt=None):
         if frames is None or frames.ndim != 4 or frames.shape[0] == 0:
             raise ValueError("frames must be a non-empty [batch, height, width, channels] batch.")
         settings = resolve(advanced)
@@ -216,7 +227,7 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
             token = rt.RUNS.register(frames, masks, {"k": k, "mode": mode, "empty": True})
             ui = {"token": [token], "w": [W], "h": [H], "frame_count": [N], "annotation": [k],
                   "note": [note]}
-            return {"ui": ui, "result": (masks, draw_mask_overlay(frames, masks, mask_preview))}
+            return {"ui": ui, "result": (masks, preview_output(frames, masks, mask_preview, prompt))}
 
         model = rt.get_model(settings["model_file"])
         net, device, dtype = model.prepare()
@@ -257,7 +268,7 @@ One mask out per node. Needs `sam3.1_multiplex_fp16.safetensors` in
 
         token = rt.RUNS.register(frames, masks, {"k": k, "mode": mode})
         ui = {"token": [token], "w": [W], "h": [H], "frame_count": [N], "annotation": [k]}
-        return {"ui": ui, "result": (masks, draw_mask_overlay(frames, masks, mask_preview))}
+        return {"ui": ui, "result": (masks, preview_output(frames, masks, mask_preview, prompt))}
 
 
 class BatSam31AdvancedParams:
@@ -336,16 +347,22 @@ class BatSam31TrackSink:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"masks": ("MASK",)}}
+        # `preview` is wired by ▶ Track exactly when the full graph reads the
+        # segmenter's preview, so both prompts carry the same consumer key in
+        # bat_prompt_hooks and the full queue gets a cache hit.
+        return {"required": {"masks": ("MASK",)}, "optional": {"preview": ("IMAGE",)}}
 
     RETURN_TYPES = ()
     FUNCTION = "sink"
     OUTPUT_NODE = True
     CATEGORY = "BAT/Segmentation"
-    DEPRECATED = True          # keeps it out of node search
+    # DEV_ONLY, not DEPRECATED: hidden from search and the node library (core
+    # nodeDefStore 'core.dev_only' filter) without the [DEPR] badge, and still
+    # loadable from any workflow that carries it.
+    DEV_ONLY = True
     DESCRIPTION = "Internal to 🦇 SAM 3.1 Segmenter's ▶ Track button. Not for direct use."
 
-    def sink(self, masks):
+    def sink(self, masks, preview=None):
         return {}
 
 
@@ -360,6 +377,13 @@ def _busy():
         import server
         return bool(server.PromptServer.instance.prompt_queue.currently_running)
     except Exception:
+        # Fails open (live clicks keep working), but say so once: if core ever
+        # renames this, the "no live inference during a job" guard is off.
+        if not getattr(_busy, "_warned", False):
+            _busy._warned = True
+            logging.getLogger("BAT").warning(
+                "[Bat SAM3.1] cannot read the prompt queue; live clicks are no "
+                "longer held off while a job runs", exc_info=True)
         return False
 
 
@@ -470,7 +494,7 @@ def run_frame(token, index, kind, max_dim):
         f = rt.RUNS.frame(token, index)
         if f is None:
             return None, None
-        arr = (f[..., :3].float().clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
+        arr = (rt.rgb3(f).float().clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
         img = Image.fromarray(arr, "RGB")
         fmt, ctype = "JPEG", "image/jpeg"
     scale = min(1.0, max_dim / max(img.size))

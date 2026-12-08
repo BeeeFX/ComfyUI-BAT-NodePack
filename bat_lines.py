@@ -602,21 +602,31 @@ try:
         except (TypeError, ValueError):
             frame_index = int(entry["meta"].get("frame", 0))
         loop = asyncio.get_running_loop()
+        # Encodes run in the executor with the render: a full-size 4K PNG is
+        # tens of ms to seconds of zlib that stalled the event loop per tweak.
         if body.get("want") == "source":
-            u8, exact = await loop.run_in_executor(None, source_preview, entry, frame_index)
-            buf = io.BytesIO()
-            Image.fromarray(u8).save(buf, format="JPEG", quality=90)
-            return web.Response(body=buf.getvalue(), content_type="image/jpeg",
+            def _source():
+                u8, exact = source_preview(entry, frame_index)
+                buf = io.BytesIO()
+                Image.fromarray(u8).save(buf, format="JPEG", quality=90)
+                return buf.getvalue(), exact
+
+            jpg, exact = await loop.run_in_executor(None, _source)
+            return web.Response(body=jpg, content_type="image/jpeg",
                                 headers={"Cache-Control": "no-store",
                                          "X-Bat-Lines": json.dumps({"exact": exact})})
+        def _render():
+            lines, info = render_preview(entry, p, frame_index)
+            buf = io.BytesIO()
+            Image.fromarray(lines).save(buf, format="PNG", compress_level=1)
+            return buf.getvalue(), info
+
         try:
-            lines, info = await loop.run_in_executor(None, render_preview, entry, p, frame_index)
+            png, info = await loop.run_in_executor(None, _render)
         except Exception as exc:
             logger.warning("preview render failed: %s", exc, exc_info=True)
             return web.json_response({"error": str(exc)}, status=500)
-        buf = io.BytesIO()
-        Image.fromarray(lines).save(buf, format="PNG", compress_level=1)
-        return web.Response(body=buf.getvalue(), content_type="image/png",
+        return web.Response(body=png, content_type="image/png",
                             headers={"Cache-Control": "no-store",
                                      "X-Bat-Lines": json.dumps(info)})
 

@@ -185,5 +185,6 @@ class BatGridMerge:
         if not bool(covered.all()):
             logger.warning("the tile list does not cover the whole frame "
                            "(start/end index); the gaps are left black.")
-        out = acc / torch.where(covered, wsum, torch.ones_like(wsum))[None, :, :, None]
+        # In place: a second full-size batch for the quotient doubled the peak.
+        out = acc.div_(torch.where(covered, wsum, torch.ones_like(wsum))[None, :, :, None])
         return (out.to(first.dtype),)

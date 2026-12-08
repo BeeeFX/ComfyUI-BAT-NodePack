@@ -111,9 +111,10 @@ CURRENT_STATICS = [
 HARNESS = """
 // Build a fresh node the way ComfyUI does, run the extension's hooks over it,
 // then replay the loader: positional widgets_values restore, then onConfigure.
-function loadWorkflowNode(savedVals) {
+function loadWorkflowNode(savedVals, savedSize) {
     var node = {
-        widgets: [], size: [400, 400], inputs: [], outputs: [], id: 1,
+        // savedSize stands in for the info.size configure() applies first.
+        widgets: [], size: savedSize || [400, 400], inputs: [], outputs: [], id: 1,
         addCustomWidget: function (w) { this.widgets.push(w); return w; },
         removeWidget: function (w) {
             var i = this.widgets.indexOf(w);
@@ -177,7 +178,7 @@ function widgetValues(node) {
 }
 
 var __nodes = {};
-function run(key, savedVals) { __nodes[key] = loadWorkflowNode(savedVals); }
+function run(key, savedVals, savedSize) { __nodes[key] = loadWorkflowNode(savedVals, savedSize); }
 function values(key) { return JSON.stringify(widgetValues(__nodes[key])); }
 function logs() { return JSON.stringify(__log); }
 """
@@ -371,6 +372,38 @@ def main():
     logs = json.loads(ctx.eval("logs()"))
     warned = any(lvl == "warn" and "no known static" in msg for lvl, msg in logs)
     check("warns instead of guessing", warned, True)
+
+    # ── A node the artist dragged taller keeps its height when reopened.
+    print("\nSaved node size on load:")
+    ctx.eval('run("tall", [24.0, "B", "video/h264-mp4", true, 16, "yuv420p", "fast", "8"], [520, 900])')
+    pump(ctx)
+    check("a taller saved node keeps its height",
+          json.loads(ctx.eval("JSON.stringify(__nodes.tall.size)")), [520, 900])
+    ctx.eval('run("short", [24.0, "B", "video/h264-mp4", true, 16, "yuv420p", "fast", "8"], [300, 100])')
+    pump(ctx)
+    check("a too-small saved node still grows to fit",
+          json.loads(ctx.eval("JSON.stringify(__nodes.short.size)")), [420, 400])
+
+    # ── A failed /bat/video/formats fetch must not be cached for the session.
+    print("\nFormat specs fetch failing once:")
+    ctx.eval("""
+        var __realFetch = api.fetchApi, __calls = 0, __got = [];
+        api.fetchApi = function (path) {
+            __calls++;
+            if (__calls === 1) return Promise.resolve({ ok: false, status: 502,
+                json: function () { return Promise.reject(new Error("not json")); } });
+            return __realFetch(path);
+        };
+        _formatSpecsPromise = null;
+        getFormatSpecs().then(function (s) { __got.push(Object.keys(s).length); });
+    """)
+    pump(ctx)
+    ctx.eval("getFormatSpecs().then(function (s) { __got.push(Object.keys(s).length); });")
+    pump(ctx)
+    got = json.loads(ctx.eval("JSON.stringify(__got)"))
+    check("the failed fetch gives no specs", got[0] if got else None, 0)
+    check("the next request retries and gets them", (got[1] > 0) if len(got) > 1 else None, True)
+    ctx.eval("api.fetchApi = __realFetch;")
 
     print()
     if FAILURES:

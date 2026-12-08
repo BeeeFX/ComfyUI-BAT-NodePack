@@ -23,7 +23,7 @@
                     "options": ["16f", "32f"]},
         "pixel_type": {"type": "COMBO", "default": "half", "hidden": true,
                     "options": ["half", "float"]},
-        "dwa_level": {"type": "INT", "default": 45, "min": 0, "max": 2047,
+        "dwa_level": {"type": "INT", "default": 45, "min": 1, "max": 2047,
                     "label": "DWA level (DWAA/DWAB only, higher = smaller + lossier)"},
         "ffmpeg_compression": {"type": "COMBO", "default": "zip16", "hidden": true,
                     "options": ["none", "rle", "zip1", "zip16"]}

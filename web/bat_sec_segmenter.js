@@ -10,7 +10,10 @@
  * strategies, tried best-first:
  *
  *   1. Post-run strip — after any execution the node ships back a strided JPEG
- *      strip of the whole clip (`ui.frames`). Scrubbing frame_index_select
+ *      strip of the whole clip (`ui.frames`). A run with no prompt yet sends
+ *      it too, just before it stops with "No usable prompt" (Python pushes the
+ *      "executed" message itself), so a clip none of the strategies below can
+ *      reach still gets a picture to click on. Scrubbing frame_index_select
  *      then re-previews instantly from memory, no re-run. This is the only
  *      source that is guaranteed to be the exact pixels SeC will see — for the
  *      frames it holds (every `stride`-th) and only while the upstream it was
@@ -152,6 +155,12 @@ class BatSecPointsEditor extends BatPointsEditor {
     // the moment any point lands on it, so an untouched default point silently
     // replaced a wired input_mask with "whatever is in the middle".
     get seedDefaultPoint() { return false; }
+
+    // Same kind of placeholder as 🦇 SAM 3.1's: a big empty box said nothing.
+    get emptyHint() {
+        return ["No picture yet",
+                "Run once (or connect a clip) to load it, then Shift+click the object"];
+    }
 }
 
 // ── background updating ─────────────────────────────────────────────────────
