@@ -261,4 +261,4 @@ More detail: [technical notes](docs/technical-notes.md).
 
 Made by [BeeeFX](https://github.com/BeeeFX).
 
-BAT code is [MIT licensed](LICENSE). The bundled SeC stack has separate [third-party attribution and licensing](bat_sec/NOTICE.md); model weights are downloaded separately.
+BAT code is [MIT licensed](LICENSE). The bundled SeC stack has separate [third-party attribution and licensing](bat_sec/NOTICE.md); model weights are downloaded separately. Note on the SeC-4B weights: its language model is fine-tuned from Qwen2.5-3B-Instruct, whose licence is the non-commercial Qwen Research License; the studio decided to keep SeC (9 Dec 2026), see [bat_sec/NOTICE.md](bat_sec/NOTICE.md#models).
