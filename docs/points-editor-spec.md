@@ -99,3 +99,10 @@ The rewrite builds on BAT's own pieces instead: `addBatDOMWidget` (`bat_node_lay
 ## 5. Small UX changes allowed (decision D3)
 
 Allowed, as long as every saved workflow loads unchanged. Each one is listed in the PR that makes it.
+
+Made in the rewrite (step 2):
+- **No "Reset canvas" / "Align to image" buttons.** The canvas fits the picture to the node on every resize, and the zoom control's ↺ (or a double-click on its %) resets the view.
+- **The fresh node's seed point re-centres** on the first picture's real size if it hasn't been touched (it used to stay at the middle of the default 512 × 512 space).
+- **The "handles" slider sits top left** (the fullscreen button owns the top right).
+- **An old save's embedded picture** (`imgData`) is shown, then moved into the local preview cache and dropped from the node, so the next save no longer carries it.
+- **A click with Ctrl and no drag** draws no box (it used to leave a zero-size box).

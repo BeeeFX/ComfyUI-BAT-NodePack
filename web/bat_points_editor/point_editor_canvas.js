@@ -10,38 +10,10 @@ const { app } = window.comfyAPI.app;
 
 createEditorStylesheet('bat-pointseditor-stylesheet', 'bat-points-editor');
 
-app.registerExtension({
-  name: 'BATNodePack.PointEditor',
+// 🦇 Points Editor itself is registered by web/bat_points_editor.js (the
+// rewrite, on web/bat_point_canvas.js). This class stays only for the SeC
+// Segmenter's editor until it moves to the new canvas too.
 
-  async beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData?.name === 'Bat_PointsEditor') {
-      chainCallback(nodeType.prototype, "onNodeCreated", function () {
-        BaseEditorCanvas.setupNode(this, nodeData, {
-          editorClass: BatPointsEditor,
-          editorKey: 'pointsEditor',
-          heightKey: 'pointsEditorHeight',
-          className: 'bat-points-editor',
-          menuItems: {
-            "Load Image":  { action: (ed) => ed.openImageFilePicker() },
-            "Clear Image":  { action: (ed) => ed.clearBackgroundImage() },
-          },
-          // The *_store widgets are the editor's own JSON state: SeC hides them
-          // too. Showing them put raw {"positive":[…]} text on a fresh node.
-          hiddenWidgets: ["points_store", "bbox_store", "coordinates", "neg_coordinates", "bboxes"],
-          initialSize: [550, 550],
-          extraProperties: [
-            ["points", this.constructor.type, "string"],
-            ["neg_points", this.constructor.type, "string"],
-          ],
-        });
-      });
-    }
-  }
-});
-
-// Exported so bat_sec_segmenter.js can reuse the identical canvas rather than
-// fork 300 lines of hit-testing. It subclasses this to swap the editorKey /
-// stylesheet class and to drive the background off its frame-select widget.
 export class BatPointsEditor extends BaseEditorCanvas {
   constructor(context, reset = false) {
     super(context, reset);

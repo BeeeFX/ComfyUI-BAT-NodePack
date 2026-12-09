@@ -1,10 +1,15 @@
 """
-Bat Points Editor — forked copy of KJNodes' PointsEditor with a
-fix on the JS side: Reset canvas no longer collapses the coord
-space back to the downscaled (≤1024) cached-image dimensions on
-the first execution. The Python class matches upstream apart from
-the fixes noted inline, so the node behaves identically once correct
-width and height widgets reach it.
+🦇 Points Editor: positive / negative points and a box, placed on the plate.
+
+The editor (web/bat_points_editor.js, on web/bat_point_canvas.js) writes the
+points and the box into hidden widgets, in plate pixels; this node turns them
+into the outputs segmenters take: positive and negative coordinates as JSON,
+a BBOX list, a box mask and the plate cropped to the first box. With bg_image
+wired it also sends the first frame back to the editor.
+
+Behaviour spec: docs/points-editor-spec.md. The outputs are pinned by
+tests/verify_points_editor_golden.py, so saved workflows keep producing what
+they always did.
 """
 
 import base64
@@ -14,19 +19,75 @@ from io import BytesIO
 import numpy as np
 import torch
 from PIL import Image
-from torchvision import transforms
 
 from .bat_ui_ref import stash_ui
 
-# The editor never draws or caches the plate above 1024 px on the long edge
-# (maxDisplayDim in web/bat_points_editor/editor_base.js), so shipping more is
-# only history bloat.
-BG_PREVIEW_MAX_DIM = 1024
+# The editor never shows the plate bigger than this on its long edge, so a
+# bigger preview would only weigh down the prompt history.
+PREVIEW_MAX_DIM = 1024
+
+
+def _json_list(raw):
+    """A widget's JSON list, or [] for "", malformed text or another type
+    (an API prompt can send anything)."""
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _points(raw, normalize, width, height):
+    """[{x, y}] in whole plate pixels, or as fractions of the plate."""
+    out = []
+    for p in _json_list(raw):
+        try:
+            x, y = int(round(float(p["x"]))), int(round(float(p["y"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append({"x": x / width, "y": y / height} if normalize else {"x": x, "y": y})
+    return out
+
+
+def _boxes(raw):
+    """Every complete box as (x_min, y_min, x_max, y_max); a box drawn from any
+    corner reads the same. Incomplete entries ({} is "no box") are skipped."""
+    out = []
+    for b in _json_list(raw):
+        if not isinstance(b, dict):
+            continue
+        try:
+            xa, xb = int(b["startX"]), int(b["endX"])
+            ya, yb = int(b["startY"]), int(b["endY"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+    return out
+
+
+def _editor_payload(frame):
+    """The first frame as the JPEG the editor draws, with the plate's true
+    size: the editor's coordinates are plate pixels, whatever the preview's."""
+    if frame.shape[-1] < 3:           # grey (+alpha): grey to RGB
+        frame = frame[..., :1].repeat(1, 1, 3)
+    rgb = (frame[..., :3].clamp(0.0, 1.0) * 255.0).to(torch.uint8).cpu().numpy()
+    img = Image.fromarray(np.ascontiguousarray(rgb), "RGB")
+    full_w, full_h = img.size
+    if max(full_w, full_h) > PREVIEW_MAX_DIM:
+        r = PREVIEW_MAX_DIM / max(full_w, full_h)
+        img = img.resize((max(1, round(full_w * r)), max(1, round(full_h * r))), Image.BILINEAR)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=75)
+    return {"bg_image": [base64.b64encode(buf.getvalue()).decode("ascii")],
+            "bg_w": [full_w], "bg_h": [full_h]}
 
 
 class BatPointsEditor:
     @classmethod
     def INPUT_TYPES(cls):
+        # Names, order and formats are what saved workflows hold: keep them.
         return {
             "required": {
                 "points_store": ("STRING", {"multiline": False, "advanced": True}),
@@ -34,15 +95,8 @@ class BatPointsEditor:
                 "neg_coordinates": ("STRING", {"multiline": False, "socketless": True, "advanced": True}),
                 "bbox_store": ("STRING", {"multiline": False, "advanced": True}),
                 "bboxes": ("STRING", {"multiline": False, "socketless": True, "advanced": True}),
-                "bbox_format": (
-                    [
-                        'xyxy',
-                        'xywh',
-                    ],
-                ),
-                # 16384, not upstream's 4096: this fork keeps the plate's
-                # native resolution as the coord space, so a 5K+ plate would
-                # otherwise write a width the prompt validator rejects.
+                "bbox_format": (["xyxy", "xywh"],),
+                # Up to 16384: the coordinate space is the plate's own size.
                 "width": ("INT", {"default": 512, "min": 8, "max": 16384, "step": 8}),
                 "height": ("INT", {"default": 512, "min": 8, "max": 16384, "step": 8}),
                 "normalize": ("BOOLEAN", {"default": False}),
@@ -57,141 +111,45 @@ class BatPointsEditor:
     FUNCTION = "pointdata"
     CATEGORY = "BAT/Utility"
     DESCRIPTION = """
-## Graphical editor to create coordinates
+## Place points and a box on the plate
 
-**Shift + click** to add a positive (green) point.
-**Shift + right click** to add a negative (red) point.
-**Right click on a point** to delete it.
-**Ctrl + click** to draw a bounding box.
-**Drag bbox corners** to resize, **drag inside** to move.
-**Right click on bbox** to delete it.
+**Shift + click**: a positive point (green). **Shift + right click**: a negative point (red).
+**Right click** a point or the box to delete it. **Ctrl + drag**: draw the box; drag inside
+it to move it, drag a corner or an edge to resize it.
 
-To add an image select the node and copy/paste or drag in the image.
-Or from the bg_image input on queue (first frame of the batch).
-
-Fork of KJNodes' Points Editor with the Reset-canvas resolution
-bug fixed — clicking Reset no longer collapses the coord space
-to 1024 on the longest side; original image dimensions are kept.
+The picture comes from the bg_image input on the next run (its first frame), or paste,
+drop or load an image onto the node.
 """
 
-    def pointdata(self, points_store, bbox_store, width, height, coordinates, neg_coordinates, normalize, bboxes, bbox_format="xyxy", bg_image=None):
-        coordinates = json.loads(coordinates) if coordinates else []
-        pos_coordinates = []
-        for coord in coordinates:
-            coord['x'] = int(round(coord['x']))
-            coord['y'] = int(round(coord['y']))
-            if normalize:
-                norm_x = coord['x'] / width
-                norm_y = coord['y'] / height
-                pos_coordinates.append({'x': norm_x, 'y': norm_y})
-            else:
-                pos_coordinates.append({'x': coord['x'], 'y': coord['y']})
-
-        # Parse into a fresh list ALWAYS. Previously `neg_coordinates` stayed a
-        # raw string when falsy (""), so the json.dumps() at the end emitted
-        # '""' instead of '[]' and downstream nodes got a string where they
-        # expected a list.
-        raw_neg = neg_coordinates
-        neg_coordinates = []
-        if raw_neg:
-            coordinates = json.loads(raw_neg)
-            for coord in coordinates:
-                coord['x'] = int(round(coord['x']))
-                coord['y'] = int(round(coord['y']))
-                if normalize:
-                    norm_x = coord['x'] / width
-                    norm_y = coord['y'] / height
-                    neg_coordinates.append({'x': norm_x, 'y': norm_y})
-                else:
-                    neg_coordinates.append({'x': coord['x'], 'y': coord['y']})
-
-        mask = np.zeros((height, width), dtype=np.uint8)
-        bboxes = json.loads(bboxes)
-        valid_bboxes = []
-        for bbox in bboxes:
-            if (bbox.get("startX") is None or
-                bbox.get("startY") is None or
-                bbox.get("endX") is None or
-                bbox.get("endY") is None):
-                continue
-            else:
-                x_min = min(int(bbox["startX"]), int(bbox["endX"]))
-                y_min = min(int(bbox["startY"]), int(bbox["endY"]))
-                x_max = max(int(bbox["startX"]), int(bbox["endX"]))
-                y_max = max(int(bbox["startY"]), int(bbox["endY"]))
-
-                valid_bboxes.append((x_min, y_min, x_max, y_max))
-
-        # NOTE: this block used to be indented INSIDE the loop above, which
-        # (a) re-painted the mask for every accumulated bbox on each iteration
-        # (1+2+3=6 paints for 3 bboxes) and (b) reassigned `bboxes` — the very
-        # list being iterated — to a list of tuples, so the next iteration hit
-        # `tuple.get(...)` and raised AttributeError. The node therefore crashed
-        # with more than one bbox. Dedented to run once after the loop.
-        # A box alone is a valid SAM prompt, so only an empty canvas is an
-        # error (it used to fire before the boxes were even read).
-        if not pos_coordinates and not valid_bboxes:
+    def pointdata(self, points_store, bbox_store, width, height, coordinates, neg_coordinates,
+                  normalize, bboxes, bbox_format="xyxy", bg_image=None):
+        pos = _points(coordinates, normalize, width, height)
+        neg = _points(neg_coordinates, normalize, width, height)
+        boxes = _boxes(bboxes)
+        # A box alone is a valid prompt; only an empty canvas is an error.
+        if not pos and not boxes:
             raise ValueError("Nothing on the canvas. Shift+click to add positive points, "
                              "Shift+right-click for negative ones, or drag a box, before executing.")
 
-        bboxes_xyxy = []
-        for bbox in valid_bboxes:
-            x_min, y_min, x_max, y_max = bbox
-            bboxes_xyxy.append((x_min, y_min, x_max, y_max))
-            mask[y_min:y_max, x_min:x_max] = 1
+        mask = np.zeros((height, width), dtype=np.uint8)
+        for x0, y0, x1, y1 in boxes:
+            mask[y0:y1, x0:x1] = 1
+        mask = torch.from_numpy(mask).unsqueeze(0).float()
 
-        if bbox_format == "xywh":
-            bboxes_xywh = []
-            for bbox in valid_bboxes:
-                x_min, y_min, x_max, y_max = bbox
-                w = x_max - x_min
-                h = y_max - y_min
-                bboxes_xywh.append((x_min, y_min, w, h))
-            bboxes = bboxes_xywh
-        else:
-            bboxes = bboxes_xyxy
-
-        mask_tensor = torch.from_numpy(mask)
-        mask_tensor = mask_tensor.unsqueeze(0).float().cpu()
-
-        if bg_image is not None and len(valid_bboxes) > 0:
-            # valid_bboxes, not bboxes: with bbox_format "xywh" bboxes holds
-            # (x, y, w, h), which sliced [y:h, x:w] — the wrong region, often
-            # empty.
-            x_min, y_min, x_max, y_max = valid_bboxes[0]
-            cropped_image = bg_image[:, y_min:y_max, x_min:x_max, :]
-        elif bg_image is not None:
-            cropped_image = bg_image
-        else:
-            cropped_image = torch.zeros(1, height, width, 3, dtype=torch.float32)
+        bbox_out = ([(x0, y0, x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes]
+                    if bbox_format == "xywh" else list(boxes))
 
         if bg_image is None:
-            return (json.dumps(pos_coordinates), json.dumps(neg_coordinates), bboxes, mask_tensor, cropped_image)
+            cropped = torch.zeros(1, height, width, 3, dtype=torch.float32)
+        elif boxes:
+            x0, y0, x1, y1 = boxes[0]
+            cropped = bg_image[:, y0:y1, x0:x1, :]
         else:
-            # JPEG is RGB-only: an RGBA / grey+alpha plate raised OSError here.
-            frame = bg_image[0]
-            if frame.shape[-1] < 3:
-                frame = frame[..., :1].repeat(1, 1, 3)
-            elif frame.shape[-1] > 3:
-                frame = frame[..., :3]
-            transform = transforms.ToPILImage()
-            # Clamped first: ToPILImage does mul(255).byte(), so an HDR or
-            # negative value wrapped around and scrambled the preview.
-            image = transform(frame.clamp(0.0, 1.0).permute(2, 0, 1))
-            # Downscale for the editor, but send the true size alongside: the
-            # coord space (the width/height widgets, and so every point) must
-            # stay in plate pixels, not preview pixels.
-            full_w, full_h = image.size
-            if max(full_w, full_h) > BG_PREVIEW_MAX_DIM:
-                r = BG_PREVIEW_MAX_DIM / max(full_w, full_h)
-                image = image.resize((max(1, round(full_w * r)), max(1, round(full_h * r))), Image.BILINEAR)
-            buffered = BytesIO()
-            image.save(buffered, format="JPEG", quality=75)
-            img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
+            cropped = bg_image
 
-            return {
-                # Sidecar'd so the plate stays out of the prompt history;
-                # web/bat_ui_ref.js hands the editor the resolved dict.
-                "ui": stash_ui({"bg_image": [img_base64], "bg_w": [full_w], "bg_h": [full_h]}),
-                "result": (json.dumps(pos_coordinates), json.dumps(neg_coordinates), bboxes, mask_tensor, cropped_image)
-            }
+        result = (json.dumps(pos), json.dumps(neg), bbox_out, mask, cropped)
+        if bg_image is None:
+            return result
+        # The plate goes to a sidecar so it stays out of the prompt history
+        # (web/bat_ui_ref.js hands the editor the resolved dict).
+        return {"ui": stash_ui(_editor_payload(bg_image[0])), "result": result}

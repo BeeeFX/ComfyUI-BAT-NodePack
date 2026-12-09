@@ -241,6 +241,7 @@ EDITORS = {
     "bat_hdr_tonal_composite.js": ["Bat_HDRTonalComposite"],
     "bat_layered_images.js": ["Bat_LayeredImages"],
     "bat_ref_aligner.js": ["Bat_RefAligner"],
+    "bat_points_editor.js": ["Bat_PointsEditor"],
     "bat_rescale.js": ["Bat_Rescale"],
     "bat_roto.js": ["Bat_Roto"],
     "bat_show.js": ["Bat_ShowAny", "Bat_ShowTensorShape", "Bat_WanContextCalculator"],
