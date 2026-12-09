@@ -639,7 +639,11 @@ def _split(x: torch.Tensor, radius: float, mode: str):
 
 def _recombine(low: torch.Tensor, high: torch.Tensor, mode: str) -> torch.Tensor:
     if mode == "divide":
-        return low * high
+        # Against the same floored lowpass _split divided by, so a pass-through
+        # returns the input. Multiplying by the raw lowpass turned a pixel whose
+        # lowpass sits at or below EPS (negative blacks, ringing at a letterbox)
+        # into a firefly: low -0.001, x -0.0012 came back as +1.2.
+        return low.clamp(min=EPS) * high
     return low + high
 
 

@@ -198,7 +198,8 @@ export function blendTile(a, b, w, h, mask, p, blurs) {
                 if (p.detail_gain !== 1) hv = neutral + (hv - neutral) * p.detail_gain;
                 if (limitOn) hv = hv < limLo ? limLo : (hv > limHi ? limHi : hv);
 
-                result = divide ? low * hv : low + hv;
+                // Same floored lowpass as the split (see _recombine).
+                result = divide ? Math.max(low, EPS) * hv : low + hv;
             }
 
             let v = bv + (result - bv) * gate;

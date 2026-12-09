@@ -704,6 +704,30 @@ def main():
         if d > 1e-4:
             failures.append((i, dict(p, use_mask=use_mask), d_out, d_high))
 
+    # ── divide detail, pass-through, on a plate with negative blacks ─────
+    # A == B must return the plate. The split divides by max(low, EPS); the
+    # recombine used to multiply by the RAW low, so where the lowpass sits
+    # at or below EPS (negative grain in the blacks) low -0.001, x -0.0012
+    # came back as +1.2: a firefly, in the render and the preview alike.
+    lin = plate_b * 2.0
+    # Below-zero blacks over a region wider than the blur, so the lowpass
+    # itself goes negative there.
+    lin[13:, :] = -0.001 - torch.rand(H - 13, W, 3) * 0.0005
+    p = dict(blend_mode="over", mix=1.0, frequency_separation=True,
+             split_radius=4.0, detail_mode="divide", low_mix=1.0, high_mix=1.0,
+             detail_gain=1.0, detail_limit=0.0, soften_a=0.0, soften_b=0.0,
+             clamp_output=False)
+    res = node.blend(image_a=lin.unsqueeze(0), image_b=lin.unsqueeze(0), resize_mode="match_a",
+                     resize_filter="area", preview_frame=0, mask=None, **p)
+    py_err = float((res["result"][0][0] - lin).abs().max())
+    js = json.loads(run_js(json.dumps({"a": lin.numpy().reshape(-1).tolist(),
+                                       "b": lin.numpy().reshape(-1).tolist(),
+                                       "w": W, "h": H, "mask": None, "p": p})))
+    js_err = float(np.abs(np.asarray(js["out"]) - lin.numpy().reshape(-1)).max())
+    print(f"  divide pass-through with negative blacks: max error py {py_err:.2e}, js {js_err:.2e}")
+    if max(py_err, js_err) > 1e-4:
+        failures.append(("divide pass-through, negative blacks", p, py_err, js_err))
+
     label = ", ".join(f"{k}={v}" for k, v in sorted((worst_case or {}).items()))
     # ── the full-resolution preview service ──────────────────────────────
     #
