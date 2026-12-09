@@ -197,7 +197,7 @@ function reconcileRuns(runs) {
     if (r.prompt_id === state.liveRun) continue;
     if (r.prompt_id === state.backendCurrent) continue;
     r.status = "lost";
-    store.markDirty(r.workflow || state.wfKey);
+    store.markDirty(r.workflow || state.wfKey, r.prompt_id);
   }
   return runs;
 }
@@ -555,7 +555,7 @@ api.addEventListener("executing", (ev) => {
   // A heartbeat of "we were still alive at this moment", so the report
   // can say how long the doomed node ran before the lights went out.
   hit.run.lastSeen = Date.now() / 1000;
-  store.markDirty(hit.wfKey);
+  store.markDirty(hit.wfKey, hit.run.prompt_id);
 });
 
 api.addEventListener("bat.profiler.samples", (ev) => {

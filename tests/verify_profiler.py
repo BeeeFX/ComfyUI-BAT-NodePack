@@ -703,6 +703,156 @@ def t_frontend():
 
 t_frontend()
 
+
+def t_store_budget():
+    """The run and workflow counts alone let the store grow to ~30 MB, six
+    times the ~5 MB origin quota it shares with ComfyUI's drafts. Four or
+    five profiled workflows filled it, and the quota fallback then dropped
+    half the workflows — the crash record included, which is the one thing
+    the store exists to keep."""
+    print("\nbrowser store stays inside its byte budget")
+    try:
+        import quickjs
+    except Exception as e:
+        check("quickjs available", False, f"{e!r}")
+        return
+    src = open(os.path.join(PACK, "web", "bat_profiler_store.js")).read()
+    src = src.replace("export class", "class").replace("export function", "function")
+    src = src.replace("export const", "const")
+    budget = 1_000_000      # ~2 MB as browsers count it (UTF-16)
+
+    def store_ctx(quota="Infinity"):
+        ctx = quickjs.Context()
+        ctx.eval("""
+          var QUOTA = %s;
+          var _store = {};
+          function sizeOf(pred) {
+            var n = 0;
+            for (var k in _store) if (pred(k)) n += k.length + _store[k].length;
+            return n;
+          }
+          // Throws like a browser at the origin quota, counting every key.
+          var localStorage = {
+            getItem: function(k){ return (k in _store) ? _store[k] : null; },
+            setItem: function(k, v){
+              v = String(v);
+              var old = (k in _store) ? k.length + _store[k].length : 0;
+              if (sizeOf(function(){ return true; }) - old + k.length + v.length > QUOTA)
+                throw new Error("QuotaExceededError");
+              _store[k] = v;
+            },
+            removeItem: function(k){ delete _store[k]; }
+          };
+          var setTimeout = function(fn){ return 0; };
+          var clearTimeout = function(){};
+          function profUsed() {
+            return sizeOf(function(k){ return k.indexOf("bat.profiler.") === 0; });
+          }
+          // A heavy run: 200 node records and a full sample buffer, ~200k chars.
+          function fatNodes() {
+            var o = {};
+            for (var i = 0; i < 200; i++) o[String(i)] = {node_id: String(i),
+              class_type: "KSampler", duration: 1.5, ram_peak: 123456789,
+              vram_peak: 987654321, bytes_out: 1234567, desc_out: "81x1024x1024x3 float32",
+              pad: "x".repeat(300)};
+            return o;
+          }
+          function fatSamples(started) {
+            var smp = [];
+            for (var j = 0; j < 900; j++) smp.push({t: started + j * 0.2, ram: 8e9 + j,
+              sys: 2e10 + j, sys_total: 1.3e11, vram: 1e9 + j, res: 1.2e9, node: "7"});
+            return smp;
+          }
+          function fatRun(s, wf, pid, started, status) {
+            s.beginRun(wf, {prompt_id: pid, started: started});
+            var nodes = fatNodes();
+            for (var k in nodes) s.upsertNode(pid, nodes[k], "Node " + k);
+            s.pushSamples(pid, fatSamples(started));
+            if (status) s.endRun(pid, {status: status, ended: started + 60});
+          }
+          function has(s, wf, pid) {
+            return s.listRuns(wf).some(function(r){ return r.prompt_id === pid; });
+          }
+        """ % quota)
+        ctx.eval(src)
+        return ctx
+
+    # Five workflows, eight heavy runs each; run 20 is a crash, the newest
+    # (39) is still running.
+    ctx = store_ctx()
+    ctx.eval("""
+      var s = new ProfilerStore(localStorage);
+      for (var i = 0; i < 40; i++)
+        fatRun(s, "wf/w" + (i % 5), "p" + i, 1000 + i * 100,
+               i === 39 ? null : (i === 20 ? "error" : "ok"));
+      s.flush();
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    used = ctx.eval("profUsed()")
+    check("many heavy runs stay under ~2 MB", used <= budget, f"{used} chars stored")
+    check("the newest run is kept", ctx.eval('has(s2, "wf/w4", "p39")'))
+    check("the newest crash record is kept", ctx.eval('has(s2, "wf/w0", "p20")'))
+    check("the oldest runs go first", not ctx.eval('has(s2, "wf/w1", "p1")')
+          and ctx.eval('has(s2, "wf/w3", "p38")'))
+
+    # The origin quota is shared: here ComfyUI's drafts already hold
+    # 500k, so it runs out before our own budget does. The crash (a run
+    # that never ended — an OOM kill) is in the least recently used
+    # workflow, which is exactly what halving the workflows threw away.
+    ctx = store_ctx(quota=1_200_000)
+    ctx.eval("""
+      _store["Comfy.Workflow.Drafts"] = "d".repeat(500000);
+      var s = new ProfilerStore(localStorage);
+      fatRun(s, "wf/crash", "c0", 500, null);
+      var threw = null;
+      try {
+        for (var i = 0; i < 8; i++) fatRun(s, "wf/other" + i, "o" + i, 1000 + i * 100, "ok");
+        s.flush();
+      } catch (e) { threw = String(e); }
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    check("a full origin quota does not throw", ctx.eval("threw") is None, str(ctx.eval("threw")))
+    check("quota pressure keeps the crash record", ctx.eval('has(s2, "wf/crash", "c0")'))
+    check("quota pressure keeps the newest run", ctx.eval('has(s2, "wf/other7", "o7")'))
+    check("other packs' keys are left alone",
+          ctx.eval('(_store["Comfy.Workflow.Drafts"] || "").length') == 500000)
+
+    # Retro-compat: v1 kept every run of a workflow in one key. Its data
+    # must still load (and then fit the budget), crash record included.
+    ctx = store_ctx()
+    ctx.eval("""
+      var v1 = {workflows: {}};
+      for (var w = 0; w < 3; w++) {
+        var wf = "wf/old" + w, runs = [];
+        for (var r = 5; r >= 0; r--) {
+          var t = 100 + w * 10 + r;
+          runs.push({prompt_id: "v" + w + "_" + r, workflow: wf, started: t,
+                     ended: (w === 0 && r === 1) ? null : t + 5,
+                     status: (w === 0 && r === 1) ? "lost" : "ok",
+                     baseline: {}, config: null, nodes: fatNodes(),
+                     order: [], samples: fatSamples(t), titles: {}});
+        }
+        var bk = "bat.profiler.v1.wf." + hashKey(wf);
+        _store[bk] = JSON.stringify({workflow: wf, runs: runs});
+        v1.workflows[wf] = {seen: w, bucket: bk};
+      }
+      _store["bat.profiler.v1.index"] = JSON.stringify(v1);
+      var before = profUsed();
+      var s = new ProfilerStore(localStorage);
+      var old2 = s.listRuns("wf/old2").map(function(r){ return r.prompt_id; });
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    check("v1 data loads without error",
+          ctx.eval("old2.length") > 0 and ctx.eval('old2[0]') == "v2_5",
+          ctx.eval("JSON.stringify(old2)"))
+    check("v1 data is brought under the budget",
+          ctx.eval("profUsed()") <= budget,
+          f"{ctx.eval('before')} -> {ctx.eval('profUsed()')} chars")
+    check("v1 crash record survives the move", ctx.eval('has(s2, "wf/old0", "v0_1")'))
+
+
+t_store_budget()
+
 # ─────────────────────────────────────────────────────────────────────
 print("\n[5b] queuePrompt passthrough")
 
