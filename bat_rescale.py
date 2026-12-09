@@ -112,6 +112,7 @@ from PIL import Image
 # pack has one lanczos rather than two that can drift apart.
 from . import bat_interrupt as _interrupt
 from .bat_advanced_blend import _kernel, _num
+from .bat_masks import as_mask_batch
 from .bat_ui_ref import stash_ui
 
 logger = logging.getLogger("[Bat_Rescale]")
@@ -877,7 +878,8 @@ def _resize_mask(mask, out_h, out_w, device):
     if mask is None:
         return torch.zeros((1, int(out_h), int(out_w)), dtype=torch.float32,
                            device=device)
-    m = mask if mask.ndim == 3 else mask.reshape(-1, *mask.shape[-2:])
+    # (N,H,W,1) used to reshape into N*H one-row frames.
+    m = as_mask_batch(mask)
     m = m.unsqueeze(-1)
     mh, mw = int(m.shape[1]), int(m.shape[2])
     fx = "area" if out_w < mw else "bilinear"

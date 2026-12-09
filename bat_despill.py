@@ -48,6 +48,7 @@ import numpy as np
 import torch
 
 from . import bat_interrupt as _interrupt
+from .bat_masks import as_mask_batch
 import torch.nn.functional as F
 from PIL import Image
 
@@ -356,10 +357,8 @@ class BatDespill:
 
     def run(self, foreground, alpha, colorspace, screen, despill_strength, background, plate=None,
             prompt=None, method="average", luminance_restore=0.0):
-        if alpha.dim() == 4:
-            alpha = alpha[..., 0]
-        if alpha.dim() == 2:
-            alpha = alpha.unsqueeze(0)
+        # (N,1,H,W) used to become (N,1,H) and fail the size check.
+        alpha = as_mask_batch(alpha)
         # One alpha frame can serve the whole clip (a locked-off matte).
         same_frames = foreground.shape[0] == alpha.shape[0] or alpha.shape[0] == 1
         if not same_frames or foreground.shape[1:3] != alpha.shape[1:3]:

@@ -76,6 +76,7 @@ from PIL import Image
 
 from .bat_blend_modes import MODES, NON_SEPARABLE, SEPARABLE, blend
 from .bat_hdr_preview import hdr_tile
+from .bat_masks import as_mask_batch
 from .bat_ui_ref import stash_ui
 
 logger = logging.getLogger("[Bat_LayeredImages]")
@@ -253,7 +254,7 @@ def _mask_frames(mask, s, e, device, dtype):
     rule is the one the whole-batch version used: a single frame covers every
     frame, a short mask holds its last frame, a long one is truncated.
     """
-    m = mask if mask.ndim == 3 else mask.reshape(1, *mask.shape[-2:])
+    m = as_mask_batch(mask)   # a 4-D mask used to fail the reshape
     last = int(m.shape[0]) - 1
     if s <= last and e - 1 <= last:
         m = m[s:e]

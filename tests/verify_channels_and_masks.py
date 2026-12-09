@@ -59,9 +59,11 @@ _spec = importlib.util.spec_from_file_location(
 batpack = importlib.util.module_from_spec(_spec)
 sys.modules["batpack"] = batpack
 _spec.loader.exec_module(batpack)
-M = {name: sys.modules[f"batpack.{name}"] for name in (
+M = {name: importlib.import_module(f"batpack.{name}") for name in (
     "bat_crop", "bat_animated_crop", "bat_ref_aligner", "bat_grade",
-    "bat_animated_grade", "bat_roto", "bat_uncrop", "bat_points_editor")}
+    "bat_animated_grade", "bat_roto", "bat_uncrop", "bat_points_editor",
+    "bat_masks", "bat_rescale", "bat_advanced_blend", "bat_layered_images",
+    "bat_wan_batch_format", "bat_vace_batch", "bat_despill")}
 
 FAILURES = []
 
@@ -122,7 +124,55 @@ NODES = (("Crop", crop), ("Animated Crop", anim_crop), ("Ref Aligner", ref_align
          ("Grade", grade), ("Animated Grade", anim_grade))
 
 
+def four_d_masks():
+    """(N,H,W,1) and (N,1,H,W) masks, the shapes other packs emit. Before the
+    shared as_mask_batch, Rescale read (1,H,W,1) as H one-row frames and five
+    other nodes crashed or produced the wrong shape."""
+    print("\n4-D MASK inputs ((N,H,W,1) and (N,1,H,W))")
+    n, h, w = 2, 40, 56
+    base = torch.rand(n, h, w)
+    shapes = {"(N,H,W)": base, "(N,H,W,1)": base[..., None], "(N,1,H,W)": base[:, None],
+              "(H,W)": base[0], "(1,H,W,1)": base[:1, ..., None]}
+    for label, m in shapes.items():
+        got = M["bat_masks"].as_mask_batch(m)
+        want = base[:1] if label in ("(H,W)", "(1,H,W,1)") else base
+        check(f"as_mask_batch {label} -> (M,H,W)", got is not None and torch.equal(got, want),
+              str(tuple(got.shape)) if got is not None else "None")
+    for label, m in shapes.items():
+        if label == "(N,H,W)":
+            continue
+        frames = 1 if label in ("(H,W)", "(1,H,W,1)") else n
+        out = runs(f"Rescale mask {label}", lambda m=m: M["bat_rescale"]._resize_mask(m, 20, 28, "cpu"))
+        if out is not None:
+            check("... keeps its frame count and size", tuple(out.shape) == (frames, 20, 28), str(tuple(out.shape)))
+        out = runs(f"Advanced Blend mask {label}",
+                   lambda m=m: M["bat_advanced_blend"].BatAdvancedBlend._prep_mask(m, n, "cpu", torch.float32))
+        if out is not None:
+            check("... aligned to (n,H,W)", tuple(out.shape) == (n, h, w), str(tuple(out.shape)))
+        out = runs(f"Layered Images mask {label}",
+                   lambda m=m: M["bat_layered_images"]._mask_frames(m, 0, n, "cpu", torch.float32))
+        if out is not None:
+            check("... frames 0..n as (n,H,W)", tuple(out.shape) == (n, h, w), str(tuple(out.shape)))
+        out = runs(f"Batch Format mask {label}", lambda m=m: M["bat_wan_batch_format"]._normalize_mask(m))
+        if out is not None:
+            check("... (M,H,W)", tuple(out.shape[1:]) == (h, w), str(tuple(out.shape)))
+        out = runs(f"VACE mask {label}", lambda m=m: M["bat_vace_batch"]._resize_mask(m, 20, 28))
+        if out is not None:
+            check("... resized to (M,20,28)", tuple(out.shape) == (frames, 20, 28), str(tuple(out.shape)))
+        check(f"VACE size of {label}", M["bat_vace_batch"]._hw(m, True) == (h, w),
+              str(M["bat_vace_batch"]._hw(m, True)))
+        fg = torch.rand(frames, h, w, 3)
+        ds = M["bat_despill"].BatDespill()
+        out = runs(f"Despill alpha {label}",
+                   lambda m=m, fg=fg: ds.run(fg, m, "sRGB", "green", 0.5, "black"))
+        if out is not None:
+            res = out["result"] if isinstance(out, dict) else out
+            check("... foreground keeps its shape", tuple(res[0].shape) == tuple(fg.shape), str(tuple(res[0].shape)))
+
+
 def main():
+    with torch.inference_mode():
+        four_d_masks()
     print("\nRGBA and 1-channel IMAGEs (Pillow 13 preview)")
     for c in (4, 1):
         for label, fn in NODES:

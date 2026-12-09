@@ -1,5 +1,7 @@
 import torch
 
+from .bat_masks import as_mask_batch
+
 
 def _grey_control(prompt, n, H, W, grey_value, dtype, device):
     """The grey control_video output when no control video is connected: the
@@ -69,11 +71,8 @@ def _nearest_wan_compatible_num_frames(current_frames, context_frames, context_o
 
 
 def _normalize_mask(t):
-    if t is None:
-        return None
-    if t.ndim == 2:
-        return t.unsqueeze(0)
-    return t
+    # A 4-D mask used to record (W, 1) as its size and crash the padding.
+    return as_mask_batch(t)
 
 
 def _pad_image_like(t, pad_count, pad_method, pad_position, grey_value):
