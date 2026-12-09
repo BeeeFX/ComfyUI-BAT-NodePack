@@ -50,15 +50,14 @@ ComfyUI/models/sams/SeC-4B/                     (sharded HF layout)
 
 Single-file checkpoints: <https://huggingface.co/VeryAladeen/Sec-4B>.
 
-**Weights licence (studio decision, 9 Dec 2026).** The code here is Apache-2.0,
-and the SeC-4B model card (`OpenIXCLab/SeC-4B`) declares apache-2.0. The
-checkpoint's language model, however, is fine-tuned from
-**Qwen2.5-3B-Instruct** (`model_config/config.json`, `llm_config._name_or_path`),
-whose own licence is the *Qwen Research License* (non-commercial; "If you are
-commercially using the Materials, you shall request a license from us"). This
-was raised in the 9 Dec audit, and Baptiste decided to **keep SeC** in the
-studio's pack ("Keep it"). Anyone re-evaluating it should start from these
-two licence files, not from the SeC-4B card alone.
+**Weights licences.** Two licences apply to the SeC-4B checkpoint; read both:
+
+- the SeC-4B model card (<https://huggingface.co/OpenIXCLab/SeC-4B>) declares
+  **apache-2.0**;
+- its language model is fine-tuned from **Qwen2.5-3B-Instruct**
+  (`model_config/config.json`, `llm_config._name_or_path`), released under the
+  **Qwen Research License**
+  (<https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE>).
 
 Nothing downloads by default (Dec 2026). With **SeC Advanced Params** →
 `auto_download` on, `bat_sec_runtime.download_default_model` fetches from the
