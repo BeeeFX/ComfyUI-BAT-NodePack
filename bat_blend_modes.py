@@ -31,11 +31,18 @@ Two things about the non-separable four that look like mistakes and are not
 
 Range
 -----
-Nothing here clamps. Every mode is defined against white = 1.0 — that is what
-"screen" or "overlay" *mean* — so on scene-linear input above white they still
-compute, but what they compute stops corresponding to the mode's name. The
-arithmetic modes (``normal``, ``plus``, ``minus``, ``darken``, ``lighten``) are
-the range-agnostic ones. Callers wanting a display-referred result clamp
+Nothing here clamps, and these are safe on scene-linear (HDR) input:
+``normal``, ``plus``, ``minus``, ``darken``, ``lighten``, ``multiply``,
+``difference``, ``divide`` (divisor floored at DIVIDE_FLOOR, so no fireflies or
+sign flips) and ``hue`` / ``saturation`` / ``color`` / ``luminosity`` (clip_color's
+factor is clamped to [0, 1], so a colour above white settles on its luminosity
+rather than inverting; in the display range it is the spec unchanged).
+
+**Display-referred** (defined against white = 1.0, as in Nuke and Photoshop):
+``screen``, ``overlay``, ``soft_light``, ``hard_light``, ``color_dodge``,
+``color_burn``, ``exclusion``. Above white they still compute, but the result
+stops meaning what the name says (screen(2, 2) is 0). Use them on display
+values, or expect that. Callers wanting a display-referred result clamp
 themselves.
 """
 
@@ -134,14 +141,16 @@ def _minus(cb, cs):
     return cb - cs
 
 
+#: Smallest divisor `divide` uses. Near-black and negative sources (grain
+#: below zero in a linear plate) are floored here, so the result is at most
+#: 1000x the backdrop and never changes sign. The old guard only caught
+#: |cs| < 1e-6: a 1e-5 source multiplied the backdrop by 1e5 (a firefly), and
+#: a slightly negative one flipped it negative.
+DIVIDE_FLOOR = 1e-3
+
+
 def _divide(cb, cs):
-    # A black source is Photoshop's answer: white where there is backdrop to
-    # divide, black where there is none. Dividing by EPS instead turned every
-    # black source pixel into a ~1e5 firefly that clamp_output (off) let
-    # through and any blur downstream spread.
-    zero = cs.abs() < EPS
-    return torch.where(zero, (cb > 0.0).to(cb.dtype),
-                       cb / torch.where(zero, torch.ones_like(cs), cs))
+    return cb / cs.clamp(min=DIVIDE_FLOOR)
 
 
 SEPARABLE = {
@@ -201,13 +210,18 @@ def _clip_color(c):
     #
     # Applied SEQUENTIALLY, per the spec: L, n and x are computed once, and when
     # both corrections fire the second operates on the output of the first.
+    # k is clamped to [0, 1]. Inside the display range it is already there, so
+    # this is the spec; past it (luminosity below 0 or above 1, i.e. HDR) the
+    # spec's k goes NEGATIVE and inverted the colour: red hue over a
+    # luminance-3 backdrop came out cyan. Clamped, such a colour settles on its
+    # own luminosity instead, continuously (no jump at 0 or 1).
     den_low = lum - n
-    k_low = torch.where(den_low > EPS, lum / den_low.clamp(min=EPS),
+    k_low = torch.where(den_low > EPS, (lum / den_low.clamp(min=EPS)).clamp(0.0, 1.0),
                         torch.zeros_like(lum))
     c = torch.where(n < 0.0, lum + (c - lum) * k_low, c)
 
     den_high = x - lum
-    k_high = torch.where(den_high > EPS, (1.0 - lum) / den_high.clamp(min=EPS),
+    k_high = torch.where(den_high > EPS, ((1.0 - lum) / den_high.clamp(min=EPS)).clamp(0.0, 1.0),
                          torch.zeros_like(lum))
     c = torch.where(x > 1.0, lum + (c - lum) * k_high, c)
     return c

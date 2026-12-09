@@ -440,15 +440,32 @@ def main():
             js = json.loads(js_modes(json.dumps({"mode": mode, "cb": cb, "cs": cs})))
         check(f"mode[{mode}]", py, js)
 
-    # Divide by a black source: Photoshop's answer (white where there is a
-    # backdrop, black where there is none), not cb / EPS — a 5e5 firefly.
+    # Divide: the divisor is floored at DIVIDE_FLOOR (1e-3). A black, near-
+    # black or NEGATIVE source gives at most 1000x the backdrop and never
+    # flips its sign; the old guard only caught |cs| < 1e-6, so a 1e-5 source
+    # made a 1e5 firefly and a -1e-4 one flipped the backdrop negative.
     t = lambda v: torch.tensor(v, dtype=torch.float32)
-    got = modes_py.blend(t([0.5, 0.0, -0.2, 3.0, 0.5]), t([0.0, 0.0, 0.0, 1e-7, 0.25]),
-                         "divide").tolist()
-    assert got == [1.0, 0.0, 0.0, 1.0, 2.0], got
-    js = json.loads(js_modes(json.dumps({"mode": "divide", "cb": [0.5, 0.0, -0.2, 3.0, 0.5],
-                                         "cs": [0.0, 0.0, 0.0, 1e-7, 0.25]})))
-    assert js == got, js
+    cbd, csd = [0.5, 0.0, -0.2, 3.0, 0.5, 0.5, 0.5], [0.0, 0.0, 0.0, 1e-7, 0.25, 1e-5, -1e-4]
+    got = modes_py.blend(t(cbd), t(csd), "divide").tolist()
+    want = [500.0, 0.0, -200.0, 3000.0, 2.0, 500.0, 500.0]
+    assert all(abs(a - b) <= 1e-3 * max(1.0, abs(b)) for a, b in zip(got, want)), got
+    js = json.loads(js_modes(json.dumps({"mode": "divide", "cb": cbd, "cs": csd})))
+    assert all(abs(a - b) <= 1e-3 * max(1.0, abs(b)) for a, b in zip(js, got)), js
+
+    # hue / saturation / color / luminosity on HDR: clip_color only acts while
+    # the luminosity is inside 0..1. Past it the spec's factor went negative
+    # and INVERTED the colour: red hue over a luminance-3 backdrop came out
+    # cyan-ish (1.0, 3.8, 4.15). Now no channel ordering flips, nothing goes
+    # negative from positive input, and JS == Python.
+    bright = [3.0, 2.5, 2.0, 5.0, 3.0, 2.0]      # two backdrop pixels, lum > 1
+    red = [1.0, 0.0, 0.0, 0.9, 0.2, 0.1]
+    for mode in ("hue", "saturation", "color", "luminosity"):
+        py = modes_py.blend(t(bright).reshape(1, 1, 2, 3), t(red).reshape(1, 1, 2, 3), mode).reshape(-1)
+        js = json.loads(js_modes(json.dumps({"mode": mode, "cb": bright, "cs": red})))
+        assert float(py.min()) >= 0.0, (mode, py.tolist())
+        assert max(abs(a - b) for a, b in zip(py.tolist(), js)) < 1e-4, (mode, py.tolist(), js)
+    py = modes_py.blend(t(bright).reshape(1, 1, 2, 3), t(red).reshape(1, 1, 2, 3), "hue").reshape(2, 3)
+    assert all(float(p[0]) >= float(p[1]) >= float(p[2]) for p in py), ("hue keeps red's order", py.tolist())
 
     # ── 2. the composite ─────────────────────────────────────────────────
     torch.manual_seed(19)

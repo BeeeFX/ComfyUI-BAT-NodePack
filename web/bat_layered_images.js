@@ -36,6 +36,10 @@ import { batTrack, registerCleanup, batNodeCacheKey, isNodeAlive, batReplayLastE
 import { attachZoomControl } from "./bat_zoom_control.js";
 import { compositeStack, paintLayered } from "./bat_layered_core.js";
 import { MODES, MODE_LABELS } from "./bat_blend_modes.js";
+
+// Modes defined against white = 1 (see bat_blend_modes.py, "Range").
+const DISPLAY_REFERRED = new Set(["screen", "overlay", "soft_light", "hard_light",
+                                  "color_dodge", "color_burn", "exclusion"]);
 import { makeScrubber } from "./bat_scrub.js";
 import { inputConnected } from "./bat_links.js";
 
@@ -788,9 +792,17 @@ function buildEditor(node) {
             for (const md of MODES) {
                 const o = document.createElement("option");
                 o.value = md; o.textContent = MODE_LABELS[md] || md;
+                if (DISPLAY_REFERRED.has(md)) {
+                    o.title = "Display-referred: defined against white = 1, so above "
+                        + "white (scene-linear) it stops meaning what the name says.";
+                }
                 mode.appendChild(o);
             }
             mode.value = cfg[i].mode;
+            mode.title = "Blend mode onto the layers below. Screen, overlay, soft / hard "
+                + "light, colour dodge / burn and exclusion are display-referred: use them "
+                + "on display values. The others, divide and the hue / saturation / colour "
+                + "/ luminosity modes included, are safe on scene-linear (HDR) plates.";
             // The bottom layer has nothing under it, so its mode is inert —
             // say so rather than letting someone wonder why it does nothing.
             if (i === 0) {
