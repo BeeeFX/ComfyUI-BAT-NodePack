@@ -23,6 +23,8 @@ import torch
 
 import server
 
+from . import bat_interrupt as _interrupt
+
 logger = logging.getLogger(__name__)
 
 # Layer keys that are bookkeeping rather than picture, hidden from the dropdown.
@@ -366,18 +368,27 @@ class BatCryptomatteMatte:
         # temporaries to a single [H, W] plane. Done batch-wide, every pass
         # allocated four full-batch tensors (full_like, isclose, zeros_like,
         # where): ~830 MB apiece on 100 frames of 2K.
+        #
+        # One lookup per rank pair against all the targets at once: a loop per
+        # target id made a `names` wildcard over a few hundred objects cost
+        # frames x ids x ranks full-plane passes — tens of minutes on a shot.
+        # A binary search into the sorted targets rather than torch.isin,
+        # which past a few dozen elements sorts the whole plane instead:
+        # measured 2.2 s vs 0.05 s per 2 frames x 4 pairs of 1080p, 100 ids.
+        # EXACT float32 equality: an id is a 32-bit hash reinterpreted as a
+        # float, so two objects can sit one ulp apart, and the relative
+        # tolerance this used (1e-5 x id, ~100 ulps) merged them. A half EXR
+        # cannot store ids anyway (the manifest's would never match), and an
+        # id picked off one is the same quantised value on every frame.
+        targets = torch.tensor(sorted(target_ids), dtype=torch.float32)
         for f in range(frames):
+            # Once per frame: a flag read, and what makes Cancel work here.
+            _interrupt.check()
             out = mask[f]
-            for tid in target_ids:
-                # Exact float equality would be right in principle — these
-                # are bit patterns reinterpreted as floats — but a 16-bit
-                # half EXR quantises them, so compare with a tolerance
-                # relative to the magnitude rather than an absolute one
-                # (isclose with rtol=1e-5, atol=0).
-                tol = 1e-5 * abs(tid)
-                for ids, cov in pairs:
-                    hit = (ids[f] - tid).abs_().le_(tol)
-                    out.addcmul_(cov[f], hit)
+            for ids, cov in pairs:
+                x = ids[f].to(torch.float32)
+                at = torch.searchsorted(targets, x).clamp_(max=targets.numel() - 1)
+                out.addcmul_(cov[f], (targets[at] == x).to(out.dtype))
 
         mask.clamp_(0.0, 1.0)
         return (self._preview(primary), mask)
