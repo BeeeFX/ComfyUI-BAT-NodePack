@@ -287,6 +287,68 @@ def test_exr(root, node):
           (tuple(mask.shape), float(mask.abs().max())), ((1, H, W), 0.0))
 
 
+def write_multipart(path, parts):
+    """[(part name, channel names)] as one multi-part EXR. Channel c of part i
+    holds 10*i + c everywhere, so every value says where it came from."""
+    specs = []
+    for name, chans in parts:
+        spec = oiio.ImageSpec(W, H, len(chans), "float")
+        spec.channelnames = chans
+        spec.attribute("name", name)
+        specs.append(spec)
+    out = oiio.ImageOutput.create(path)
+    out.open(path, specs)
+    for i, spec in enumerate(specs):
+        if i:
+            out.open(path, spec, "AppendSubimage")
+        data = np.zeros((H, W, spec.nchannels), dtype=np.float32)
+        for c in range(spec.nchannels):
+            data[:, :, c] = 10 * i + c
+        out.write_image(data)
+    out.close()
+
+
+def test_exr_multipart(root, node):
+    print("\na multi-part EXR (Nuke's one layer per part)")
+    if not HAVE_OIIO:
+        print("  .... skipped (no OpenImageIO)")
+        return
+    p = f"{root}/multipart.exr"
+    write_multipart(p, [("rgba", ["R", "G", "B", "A"]),
+                        ("motion", ["motion.u", "motion.v"]),
+                        ("lights", ["diffuse.R", "diffuse.G", "diffuse.B",
+                                    "spec.R", "spec.G", "spec.B"]),
+                        ("extra", ["R", "G", "B", "A"])])
+    images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(node, p)
+    check("part 0 is still the plate", [float(images[0, 0, 0, c]) for c in range(3)],
+          [0.0, 1.0, 2.0])
+
+    def chans(name, n):
+        t = layers.get(name)
+        if t is None:
+            return None
+        return [float(t[0, 0, 0, c]) if t.dim() == 4 else float(t[0, 0, 0])
+                for c in range(n if t.dim() == 4 else 1)]
+    check("a 2-channel part (motion u/v) is a layer, u and v by name",
+          chans("motion", 2), [10.0, 11.0])
+    check("a part holding two layers: diffuse by name", chans("diffuse", 3),
+          [20.0, 21.0, 22.0])
+    check("...and spec by name, not diffuse's alpha", chans("spec", 3),
+          [23.0, 24.0, 25.0])
+    check("a part with bare R,G,B,A is still a layer named after the part",
+          (chans("extra", 3), chans("extra_alpha", 1)), ([30.0, 31.0, 32.0], [33.0]))
+
+    os.makedirs(f"{root}/mpseq")
+    for f in (1001, 1002):
+        write_multipart(f"{root}/mpseq/mp_{f}.exr",
+                        [("rgba", ["R", "G", "B", "A"]),
+                         ("motion", ["motion.u", "motion.v"])])
+    seq_layers = load(node, f"{root}/mpseq/mp_####.exr")[3]
+    check("...and batched across a sequence",
+          tuple(seq_layers["motion"].shape) if "motion" in seq_layers else None,
+          (2, H, W, 3))
+
+
 def test_exr_sequence(root, node):
     print("\nan EXR sequence")
     if not HAVE_OIIO:
@@ -806,6 +868,7 @@ def main():
         test_png_sequence(root, node)
         test_folder(root, node)
         test_exr(root, node)
+        test_exr_multipart(root, node)
         test_exr_sequence(root, node)
         test_exr_folder(root, node)
         test_overscan(root, node)

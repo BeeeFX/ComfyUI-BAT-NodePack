@@ -572,6 +572,29 @@ class ExrProcessor:
             layers_dict[group_name] = multi_tensor
 
     @staticmethod
+    def process_channel_groups(channel_groups, channel_names, subimage_data,
+                               normalize, layers_dict, cryptomatte_dict):
+        """Build a layer (or cryptomatte rank) from every named channel group
+        of one part, picking each layer's channels by NAME. Shared by part 0
+        and every later part of a multi-part EXR."""
+        for group_name, suffixes in channel_groups.items():
+            if group_name in ('R', 'G', 'B', 'A', 'RGB', 'XYZ') or group_name.endswith('_layer_group'):
+                continue
+            is_cryptomatte = ExrProcessor.is_cryptomatte_layer(group_name)
+            group_indices = [i for i, c in enumerate(channel_names) if c == group_name or c.startswith(f"{group_name}.")]
+            if not group_indices: continue
+            if all(s in suffixes for s in ['R', 'G', 'B']):
+                ExrProcessor.process_rgb_type_layer(group_name, 'R', 'G', 'B', 'A', channel_names, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
+            elif all(s in suffixes for s in ['r', 'g', 'b']):
+                ExrProcessor.process_rgb_type_layer(group_name, 'r', 'g', 'b', 'a', channel_names, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
+            elif all(s in suffixes for s in ['X', 'Y', 'Z']):
+                ExrProcessor.process_xyz_type_layer(group_name, 'X', 'Y', 'Z', channel_names, subimage_data, normalize, layers_dict)
+            elif len(group_indices) == 1 or 'Z' in suffixes:
+                ExrProcessor.process_single_channel(group_name, suffixes, group_indices, channel_names, subimage_data, normalize, layers_dict)
+            else:
+                ExrProcessor.process_multi_channel(group_name, group_indices, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
+
+    @staticmethod
     def process_layer_groups(channel_groups, cryptomatte_dict, metadata):
         """Process groups of related layers (like cryptomatte layer groups)"""
         for group_name, suffixes in channel_groups.items():
@@ -718,6 +741,7 @@ class ExrProcessor:
             layers_dict = {}
             cryptomatte_dict = {}
             all_channel_names = []
+            all_groups = {}
 
             for subimage_idx, subimage_info in enumerate(metadata["subimages"]):
                 if subimage_idx not in all_subimage_data:
@@ -734,7 +758,30 @@ class ExrProcessor:
                     metadata["channel_groups"] = channel_groups
                     rgb_tensor, alpha_tensor = ExrProcessor.process_default_channels(subimage_data, channel_names, height, width, normalize)
                 
-                if subimage_name != "default" and want_layers:
+                if subimage_idx > 0 and want_layers:
+                    # Later parts go through the same NAME-based grouping as
+                    # part 0. They used to be read by position — channels
+                    # [:3] as a picture named after the part, channel 3 as
+                    # its alpha — so a Nuke one-layer-per-part write lost
+                    # every 2-channel part (motion u/v) outright, and a part
+                    # holding several layers (diffuse.RGB + spec.RGB) came
+                    # back as one "layer" of diffuse with spec.R as alpha.
+                    # Bare channel names (R, G, B, Z…) belong to the part,
+                    # so they take its name as their layer.
+                    part = subimage_name if subimage_name != "default" else f"part{subimage_idx}"
+                    part_names = [c if "." in c else f"{part}.{c}" for c in channel_names]
+                    part_groups = ExrProcessor.get_channel_groups(part_names)
+                    ExrProcessor.process_channel_groups(
+                        part_groups, part_names, subimage_data, normalize,
+                        layers_dict, cryptomatte_dict)
+                    # Cryptomatte ranks can be split one per part, so their
+                    # rank groups have to be gathered across the parts.
+                    for key, members in part_groups.items():
+                        if key.endswith("_layer_group"):
+                            have = all_groups.setdefault(key, [])
+                            have.extend(m for m in members if m not in have)
+                            have.sort()
+                elif subimage_name != "default" and want_layers:
                     if channels >= 3:
                         rgb_array = subimage_data[:, :, :3]
                         rgb_tensor_layer = _own_tensor(rgb_array).unsqueeze(0)
@@ -769,25 +816,13 @@ class ExrProcessor:
                             layers_dict[subimage_name] = channel_tensor
 
                 if subimage_idx == 0 and want_layers:
-                    for group_name, suffixes in channel_groups.items():
-                        if group_name in ('R', 'G', 'B', 'A', 'RGB', 'XYZ') or group_name.endswith('_layer_group'):
-                            continue
-                        is_cryptomatte = ExrProcessor.is_cryptomatte_layer(group_name)
-                        group_indices = [i for i, c in enumerate(channel_names) if c == group_name or c.startswith(f"{group_name}.")]
-                        if not group_indices: continue
-                        if all(s in suffixes for s in ['R', 'G', 'B']):
-                            ExrProcessor.process_rgb_type_layer(group_name, 'R', 'G', 'B', 'A', channel_names, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
-                        elif all(s in suffixes for s in ['r', 'g', 'b']):
-                            ExrProcessor.process_rgb_type_layer(group_name, 'r', 'g', 'b', 'a', channel_names, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
-                        elif all(s in suffixes for s in ['X', 'Y', 'Z']):
-                            ExrProcessor.process_xyz_type_layer(group_name, 'X', 'Y', 'Z', channel_names, subimage_data, normalize, layers_dict)
-                        elif len(group_indices) == 1 or 'Z' in suffixes:
-                            ExrProcessor.process_single_channel(group_name, suffixes, group_indices, channel_names, subimage_data, normalize, layers_dict)
-                        else:
-                            ExrProcessor.process_multi_channel(group_name, group_indices, subimage_data, normalize, is_cryptomatte, layers_dict, cryptomatte_dict)
+                    ExrProcessor.process_channel_groups(
+                        channel_groups, channel_names, subimage_data, normalize,
+                        layers_dict, cryptomatte_dict)
+                    all_groups = {k: list(v) for k, v in channel_groups.items()}
 
             if want_layers:
-                ExrProcessor.process_layer_groups(channel_groups, cryptomatte_dict, metadata)
+                ExrProcessor.process_layer_groups(all_groups, cryptomatte_dict, metadata)
                 ExrProcessor.store_layer_type_metadata(layers_dict, metadata)
             metadata_json = json.dumps(metadata)
             processed_layer_names = ExrProcessor.create_processed_layer_names(layers_dict, cryptomatte_dict)
