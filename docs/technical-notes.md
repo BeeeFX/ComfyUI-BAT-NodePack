@@ -706,6 +706,7 @@ python tests/verify_video_combine_sequences.py   # #### prefixes, start_frame, E
 python tests/verify_crop_grade.py
 python tests/verify_animated_crop.py
 python tests/verify_crop_wysiwyg.py        # rotated crops: editor box == render, no Uncrop seam
+python tests/verify_points_editor_golden.py  # Points Editor outputs pinned (rewrite guard)
 python tests/verify_roto.py
 python tests/verify_channels_and_masks.py   # the IMAGE / MASK shapes other packs emit
 python tests/verify_grid_merge.py

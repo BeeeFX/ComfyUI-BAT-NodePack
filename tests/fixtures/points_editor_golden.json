@@ -1,0 +1,347 @@
+{
+ "RGBA plate": {
+  "bbox": [
+   [
+    2,
+    2,
+    30,
+    20
+   ]
+  ],
+  "cropped": {
+   "sha256": "185fb1105bb33a75ed33aef45e37a9c7f3071a5474316015248cd0f962f83841",
+   "shape": [
+    1,
+    18,
+    28,
+    4
+   ],
+   "sum": 494.6298
+  },
+  "editor": {
+   "bg_h": [
+    48
+   ],
+   "bg_w": [
+    64
+   ]
+  },
+  "mask": {
+   "sha256": "8d670d1f89642dfa646905f1edbad603d9ea04e6ba47a8980be39e0553d1704a",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 504.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 10,
+    "y": 10
+   }
+  ]
+ },
+ "big plate (editor preview downscaled, true size sent)": {
+  "bbox": [],
+  "cropped": {
+   "sha256": "993cd620e0cbb4fb15c7423d784dfe33770929bc751cb19af0e666890e0b3d1a",
+   "shape": [
+    1,
+    1152,
+    2048,
+    3
+   ],
+   "sum": 3420979.75
+  },
+  "editor": {
+   "bg_h": [
+    1152
+   ],
+   "bg_w": [
+    2048
+   ]
+  },
+  "mask": {
+   "sha256": "d2ee4703cd9698945ca7b9fe1689ea3095597eac1a0afd8dba00cac7894fdc43",
+   "shape": [
+    1,
+    1152,
+    2048
+   ],
+   "sum": 0.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 1000,
+    "y": 500
+   }
+  ]
+ },
+ "box only (no points) is valid": {
+  "bbox": [
+   [
+    4,
+    4,
+    20,
+    12
+   ]
+  ],
+  "cropped": {
+   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
+   "shape": [
+    1,
+    48,
+    64,
+    3
+   ],
+   "sum": 0.0
+  },
+  "mask": {
+   "sha256": "d4c1c4fb7fb4981a70ce304fa28d9224d66eba5999b58c83b551792d72381b70",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 128.0
+  },
+  "negative": [],
+  "positive": []
+ },
+ "empty box entries are ignored": {
+  "bbox": [],
+  "cropped": {
+   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
+   "shape": [
+    1,
+    48,
+    64,
+    3
+   ],
+   "sum": 0.0
+  },
+  "mask": {
+   "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 0.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 1,
+    "y": 2
+   }
+  ]
+ },
+ "one box drawn backwards, xywh": {
+  "bbox": [
+   [
+    10,
+    8,
+    30,
+    22
+   ]
+  ],
+  "cropped": {
+   "sha256": "cc858799798d2c4c7540e089be7404157bcf81e9e5574740654564a4ec81d3ba",
+   "shape": [
+    1,
+    22,
+    30,
+    3
+   ],
+   "sum": 764.6171
+  },
+  "editor": {
+   "bg_h": [
+    48
+   ],
+   "bg_w": [
+    64
+   ]
+  },
+  "mask": {
+   "sha256": "2285488bd13c6bef5b85dd85d7a7386e39dd0fc74671ec5f9624fe8ffb6a13da",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 660.0
+  },
+  "negative": [],
+  "positive": []
+ },
+ "one box, xyxy, with plate": {
+  "bbox": [
+   [
+    10,
+    8,
+    40,
+    30
+   ]
+  ],
+  "cropped": {
+   "sha256": "cc858799798d2c4c7540e089be7404157bcf81e9e5574740654564a4ec81d3ba",
+   "shape": [
+    1,
+    22,
+    30,
+    3
+   ],
+   "sum": 764.6171
+  },
+  "editor": {
+   "bg_h": [
+    48
+   ],
+   "bg_w": [
+    64
+   ]
+  },
+  "mask": {
+   "sha256": "2285488bd13c6bef5b85dd85d7a7386e39dd0fc74671ec5f9624fe8ffb6a13da",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 660.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 20,
+    "y": 20
+   }
+  ]
+ },
+ "points + negatives, normalized": {
+  "bbox": [],
+  "cropped": {
+   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
+   "shape": [
+    1,
+    48,
+    64,
+    3
+   ],
+   "sum": 0.0
+  },
+  "mask": {
+   "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 0.0
+  },
+  "negative": [
+   {
+    "x": 0.75,
+    "y": 0.75
+   },
+   {
+    "x": 0.125,
+    "y": 0.16666666666666666
+   }
+  ],
+  "positive": [
+   {
+    "x": 0.25,
+    "y": 0.25
+   }
+  ]
+ },
+ "points only": {
+  "bbox": [],
+  "cropped": {
+   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
+   "shape": [
+    1,
+    48,
+    64,
+    3
+   ],
+   "sum": 0.0
+  },
+  "mask": {
+   "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 0.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 10,
+    "y": 20
+   },
+   {
+    "x": 31,
+    "y": 40
+   }
+  ]
+ },
+ "two boxes, xyxy": {
+  "bbox": [
+   [
+    0,
+    0,
+    16,
+    16
+   ],
+   [
+    30,
+    20,
+    60,
+    44
+   ]
+  ],
+  "cropped": {
+   "sha256": "5e88a9f16f0dc5354ca25087b45037f96f4d5fffab05003816b0b8a57cafa965",
+   "shape": [
+    1,
+    16,
+    16,
+    3
+   ],
+   "sum": 126.5605
+  },
+  "editor": {
+   "bg_h": [
+    48
+   ],
+   "bg_w": [
+    64
+   ]
+  },
+  "mask": {
+   "sha256": "8c5bff779479d81d4e16f85bee2086bbd41a6325f5fc75045d81312ad6b0ff55",
+   "shape": [
+    1,
+    48,
+    64
+   ],
+   "sum": 976.0
+  },
+  "negative": [],
+  "positive": [
+   {
+    "x": 5,
+    "y": 5
+   }
+  ]
+ }
+}
