@@ -260,6 +260,11 @@ class _SequenceBatcher:
                     f"same size.{self._ragged_hint} ({exc})"
                 ) from exc
 
+    def copy_slot(self, dst, src):
+        """Fill slot `dst` with the frame already in slot `src` (hold)."""
+        for _path, batch in self._reps:
+            batch[dst] = batch[src]
+
     def finish(self, loaded):
         """Return (rgb, alpha, cryptomatte, layers) for the frames in `loaded`.
 
@@ -693,7 +698,10 @@ class BatLoader:
                         "hold: fill each hole with the frame before it, so the "
                         "batch keeps the sequence's timing (frame 1005 stays "
                         "the 5th frame after 1001).\n"
-                        "error: stop with the list of missing frames.",
+                        "error: stop with the list of missing frames.\n"
+                        "An EXR that is there but can't be read (truncated, "
+                        "still being written) stops the load in warn and error, "
+                        "naming the frame; hold fills it with the frame before.",
                 }),
                 "fps": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 1000.0, "step": 0.001,
@@ -812,7 +820,8 @@ class BatLoader:
             out = self._load_exr(resolved_path, frame_load_cap, skip_first_frames,
                                  select_every_nth, is_sequence, want_layers,
                                  overscan, folder_files=folder_files,
-                                 frame_info=frame_info)
+                                 frame_info=frame_info,
+                                 missing_frames=missing_frames)
         elif not is_sequence and _is_video(resolved_path) and os.path.isfile(resolved_path):
             out = self._load_video(resolved_path, frame_load_cap,
                                    skip_first_frames, select_every_nth,
@@ -857,7 +866,7 @@ class BatLoader:
 
     def _load_exr(self, path, frame_load_cap, skip_first_frames,
                   select_every_nth, is_sequence, want_layers, overscan,
-                  folder_files=None, frame_info=None):
+                  folder_files=None, frame_info=None, missing_frames="warn"):
         if not is_sequence and folder_files is None:
             # One frame can't be ragged, so `auto` has nothing to compare
             # against and loads the file as written, same as `keep`; only an
@@ -907,6 +916,7 @@ class BatLoader:
         # worker would pin the entire clip no matter what the consumer loop did
         # with it, costing a second full copy of the batch.
         pending = {}
+        failed = {}            # batch slot -> why it didn't decode
         pending_lock = threading.Lock()
 
         def load_single_frame(idx, file_info):
@@ -920,8 +930,15 @@ class BatLoader:
                     conform=conform)
                 if isinstance(res, dict):
                     res = res["result"]
+            except MemoryError:
+                raise
             except Exception as exc:
+                # Recorded, not skipped: a frame that silently dropped out
+                # shifted every later frame by one (a 300-frame load returned
+                # 299) while first_frame still named the first selected number.
                 logger.error("[Bat_Loader] error loading frame %s: %s", fn, exc)
+                with pending_lock:
+                    failed[idx] = f"{os.path.basename(str(fpath))}: {exc}"
                 return idx
             with pending_lock:
                 pending[idx] = res
@@ -989,9 +1006,31 @@ class BatLoader:
             executor.shutdown(wait=True, cancel_futures=True)
 
         if batcher is None:
+            first = next(iter(failed.values()), "")
             raise RuntimeError(
                 f"Bat_Loader: none of the {len(selected_frames)} frames of "
-                f"{path!r} could be decoded.")
+                f"{path!r} could be decoded" + (f" (first: {first})." if first else "."))
+
+        if failed:
+            bad = sorted(failed)
+            numbers = [selected_frames[i][0] for i in bad]
+            if missing_frames != "hold":
+                raise RuntimeError(
+                    f"Bat_Loader: {len(bad)} frame(s) of {path!r} could not be "
+                    f"decoded: {_frame_ranges(numbers)} (first: {failed[bad[0]]}). "
+                    "Nothing was loaded, so no frame shifts. Set missing_frames "
+                    "to `hold` to fill them with the frame before.")
+            good = sorted(loaded)
+            for i in bad:
+                before = [g for g in good if g < i]
+                src = before[-1] if before else good[0]
+                batcher.copy_slot(i, src)
+                meta_json[i] = meta_json[src]
+                names_by_index[i] = names_by_index[src]
+            loaded.extend(bad)
+            logger.warning("[Bat_Loader] %d frame(s) of %s could not be decoded and "
+                           "were held from the frame before: %s", len(bad), path,
+                           _frame_ranges(numbers))
 
         # `loaded` came off as_completed, so sort it back into frame order for
         # the compaction step — and so layer names come from the lowest-numbered
