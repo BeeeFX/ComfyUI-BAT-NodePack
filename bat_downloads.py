@@ -1,16 +1,16 @@
 """
 Whether BAT may download model weights, and where it may put them.
 
-Studio rule (9 Dec 2026 audit): **off by default, never into an install.**
+The rule: **off by default, never into an install.**
 
 - Nothing downloads unless ``BAT_ALLOW_DOWNLOADS`` is set (1/true/yes/on) in
   the session's environment. A node's own ``auto_download`` switch is still
   needed on top; with the variable unset the node stops with a message saying
   which file to put where.
 - A download never lands inside the ComfyUI install or this pack, even when
-  that folder is the first writable one: in a released ``comfy`` package
-  ``models/`` is part of the release. Weights belong in the shared library
-  (``/software/ml/models`` through ``extra_model_paths``).
+  that folder is the first writable one: in a packaged or shared ComfyUI,
+  ``models/`` is part of the install. Weights belong in a model folder
+  configured through ``extra_model_paths``.
 """
 
 import os
@@ -47,9 +47,9 @@ def safe_targets(dirs):
 
 
 def refused(node, missing):
-    """The first lines of the message when auto_download is on but the studio
+    """The first lines of the message when auto_download is on but this ComfyUI
     doesn't allow downloads (`missing`: "the weights for this filter aren't
     installed"); callers append where to put the file."""
     return (f"{node}: {missing}, and BAT downloads are off in this session "
-            f"({ENV} isn't set), so auto_download can't fetch them. Ask RnD to "
-            f"install them, or put them there by hand.\n")
+            f"({ENV} isn't set), so auto_download can't fetch them. Ask whoever "
+            f"runs your ComfyUI to install them, or put them there by hand.\n")
