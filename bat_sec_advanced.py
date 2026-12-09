@@ -57,8 +57,10 @@ class BatSecAdvancedParams:
                 "device": (rt.device_choices(), {
                     "default": DEFAULTS["device"],
                     "tooltip": "auto = the GPU ComfyUI itself runs on (CPU under --cpu or on "
-                               "non-CUDA backends). CPU inference is forced to float32 and is "
-                               "very slow.",
+                               "non-CUDA backends). gpuN picks a GPU by index; on a machine "
+                               "without that GPU (a farm job sees one) it runs on auto, with a "
+                               "warning in the console. CPU inference is forced to float32 and "
+                               "is very slow.",
                 }),
                 "tracking_direction": (TRACKING_DIRECTIONS, {
                     "default": DEFAULTS["tracking_direction"],

@@ -142,11 +142,16 @@ def model_choices():
     return names or [NO_MODEL_SENTINEL]
 
 
+#: gpuN options the device widget always offers. Fixed rather than read from
+#: the host: ComfyUI rejects a saved combo value that isn't in the list, so a
+#: workflow saved with gpu1 on a 2-GPU box would not even queue on a 1-GPU host
+#: or a farm GPU (pinned by UUID, so a job sees one GPU). resolve_device runs a
+#: gpuN the host lacks on auto instead.
+MAX_GPU_CHOICES = 8
+
+
 def device_choices():
-    choices = ["auto", "cpu"]
-    if torch.cuda.is_available():
-        choices += [f"gpu{i}" for i in range(torch.cuda.device_count())]
-    return choices
+    return ["auto", "cpu"] + [f"gpu{i}" for i in range(MAX_GPU_CHOICES)]
 
 
 # ── auto-download ───────────────────────────────────────────────────────────
@@ -327,7 +332,12 @@ def _bf16_supported(device):
 
 
 def resolve_device(device):
-    """``auto``/``cpu``/``gpuN`` -> a torch device string."""
+    """``auto``/``cpu``/``gpuN`` -> a torch device string.
+
+    A gpuN this host doesn't have runs on auto with a warning rather than
+    failing: the workflow was saved on another machine, and the GPU ComfyUI
+    runs on is the right one here.
+    """
     if device == "auto":
         return _comfy_default_device()
     if device == "cpu":
@@ -337,13 +347,13 @@ def resolve_device(device):
         if not suffix.isdigit():
             raise ValueError(f"Invalid GPU device '{device}'. Expected gpu0, gpu1, ...")
         index = int(suffix)
-        if not torch.cuda.is_available():
-            raise ValueError(f"CUDA is not available but device '{device}' was selected.")
-        count = torch.cuda.device_count()
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
         if index >= count:
-            raise ValueError(
-                f"GPU {index} not available — this machine has {count} GPU(s) (gpu0-gpu{count - 1})."
-            )
+            fallback = _comfy_default_device()
+            print(f"[Bat SeC] WARNING: device '{device}' was picked but this machine has "
+                  f"{count} GPU(s) — running on auto ({fallback}) instead. Set device to "
+                  f"auto on the SeC Advanced node to silence this.")
+            return fallback
         return f"cuda:{index}"
     raise ValueError(f"Unrecognised device '{device}'.")
 
