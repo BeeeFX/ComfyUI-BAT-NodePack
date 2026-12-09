@@ -655,8 +655,13 @@ duplicated per node:
 - **`bat_hdr_preview.js`** (with `bat_hdr_preview.py`) — high-precision
   preview transport. The usual 8-bit JPEG thumbnail makes a 16-bit render and
   an 8-bit one arrive byte-identical, and clamps away anything above white
-  entirely; this ships a small zlib'd 16-bit range-normalised tile alongside
-  it so the preview maths runs on the source's real values. Used by *Grade*,
+  entirely; this ships a small zlib'd 16-bit tile alongside it so the
+  preview maths runs on the source's real values. The tile is log2-encoded
+  (format 2) between its own min and max, so one code is the same fraction of
+  a stop at any level: a linear spacing (format 1, still decoded for cached
+  payloads) left the shadows next to a 200 firefly a handful of codes, and
+  the canvases showed banded or black shadows the render did not have.
+  Used by *Grade*,
   *Animated Grade*, *HDR Tonal Composite*, *Advanced Blend*, *Exposure Bracket*
   and *Exposure Merge*. Several of those could not have a meaningful preview at
   all without it, since their whole subject is values a JPEG cannot represent —
@@ -702,6 +707,7 @@ python tests/verify_video_combine_inputs.py
 python tests/verify_video_combine_migration.py   # Stable-era workflows load with the right values
 python tests/verify_video_combine_trc.py    # preview routes on ffmpeg 7 and 9
 python tests/verify_hdr_tonal_gpu.py        # 🦇 HDR Tonal Composite on the GPU (parity when CUDA is there)
+python tests/verify_hdr_preview_tile.py     # HDR preview tiles: shadows survive a firefly, old tiles still decode
 python tests/verify_video_combine_sequences.py   # #### prefixes, start_frame, EXR fps
 python tests/verify_crop_grade.py
 python tests/verify_animated_crop.py
