@@ -556,10 +556,14 @@ def load_api(srv):
     return {(r.method, r.path): r.handler for r in srv.routes}
 
 
-def call(handler, query=None, match=None):
-    """Run a GET/POST-without-body handler; returns (status, json)."""
+def call(handler, query=None, match=None, body=None):
+    """Run a route handler on a minimal request; returns (status, json)."""
     import asyncio
-    req = types.SimpleNamespace(query=query or {}, match_info=match or {})
+
+    async def read_json():
+        return body
+    req = types.SimpleNamespace(query=query or {}, match_info=match or {},
+                                can_read_body=body is not None, json=read_json)
     res = asyncio.run(handler(req))
     return res.status, json.loads(res.text)
 
@@ -625,6 +629,70 @@ def t_run_route_owner():
 
 
 t_run_route_owner()
+
+
+def t_armed_eviction():
+    """The armed registry holds _ARMED_LIMIT browsers and used to drop the
+    oldest arming. Closed tabs never disarm, so on a server up for weeks it
+    filled with dead tabs and then dropped a still-open browser — whose
+    panel went on saying "Profiling" while nothing was recorded."""
+    srv = FakeServer()
+    saved = dict(prof._armed)
+    limit = prof._ARMED_LIMIT
+    subscribe = API[("POST", "/bat/profiler/subscribe")]
+
+    def fill(names):
+        prof._armed.clear()
+        for i, n in enumerate(names):
+            prof._armed[n] = {"t": 1000.0 + i, "config": prof._default_client_config()}
+
+    try:
+        with fake_server_module(srv):
+            # Oldest arming is a browser that is still open; the second
+            # oldest is a tab closed long ago.
+            names = ["still-open", "closed-tab"] + [f"c{i}" for i in range(limit - 2)]
+            fill(names)
+            srv.sockets = {n: object() for n in names if n != "closed-tab"}
+            srv.sockets["newcomer"] = object()
+            prof.arm("newcomer", True)
+            check("a closed tab is pruned before an open browser is evicted",
+                  "closed-tab" not in prof._armed and prof.is_armed("still-open")
+                  and prof.is_armed("newcomer") and len(prof._armed) <= limit,
+                  f"armed: still-open={prof.is_armed('still-open')} "
+                  f"closed-tab={'closed-tab' in prof._armed} n={len(prof._armed)}")
+
+            # Everyone connected: the least recently *seen* goes, and an
+            # open panel's heartbeat counts as being seen.
+            names = ["panel-open"] + [f"d{i}" for i in range(limit - 1)]
+            fill(names)
+            srv.sockets = {n: object() for n in names + ["newcomer2"]}
+            st, body = call(subscribe, body={"client_id": "panel-open"})
+            check("a heartbeat reports the browser armed", st == 200 and body.get("armed") is True,
+                  f"{st} {body}")
+            prof.arm("newcomer2", True)
+            check("a browser whose panel heartbeats is not the one evicted",
+                  prof.is_armed("panel-open") and not prof.is_armed("d0")
+                  and len(prof._armed) <= limit,
+                  f"panel-open={prof.is_armed('panel-open')} d0={prof.is_armed('d0')}")
+            st, body = call(subscribe, body={"client_id": "d0"})
+            check("a dropped browser hears it is no longer armed",
+                  body.get("armed") is False, str(body))
+            st, body = call(subscribe)
+            check("an older panel's empty heartbeat still works", st == 200 and body.get("ok"),
+                  str(body))
+
+        # No server to ask (API-only use, tests): still bounded, by age.
+        with fake_server_module(None):
+            fill([f"e{i}" for i in range(limit)])
+            prof.arm("e-new", True)
+            check("without a socket list the registry stays bounded",
+                  len(prof._armed) <= limit and prof.is_armed("e-new"))
+    finally:
+        prof._armed.clear()
+        prof._armed.update(saved)
+
+
+t_armed_eviction()
 
 # ─────────────────────────────────────────────────────────────────────
 print("\n[5] frontend")

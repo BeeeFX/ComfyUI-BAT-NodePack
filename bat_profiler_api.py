@@ -79,9 +79,24 @@ if routes is not None:
         """Heartbeat from an open panel. The 5 Hz sample stream is only
         broadcast while somebody is listening; node and run records are
         always sent regardless, because those are what has to survive a
-        crash whether or not the panel happened to be open."""
-        prof.note_subscriber()
-        return web.json_response({"ok": True})
+        crash whether or not the panel happened to be open.
+
+        The body carries the panel's client_id (older panels send none):
+        it keeps that browser's arming fresh, and the answer says whether
+        it is still armed at all."""
+        client_id = None
+        try:
+            if getattr(request, "can_read_body", False):
+                body = await request.json()
+                if isinstance(body, dict) and body.get("client_id"):
+                    client_id = str(body["client_id"])
+        except Exception:
+            pass
+        armed = prof.note_subscriber(client_id)
+        out = {"ok": True}
+        if client_id:
+            out["armed"] = armed
+        return web.json_response(out)
 
     @routes.post("/bat/profiler/claim")
     async def bat_profiler_claim(request):

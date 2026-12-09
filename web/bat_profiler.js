@@ -511,7 +511,21 @@ function heartbeat() {
   // broadcast while somebody is listening. Node and run records arrive
   // regardless, so a run profiled with the panel shut is still fully
   // recorded — it just has no chart.
-  api.fetchApi("/bat/profiler/subscribe", { method: "POST" }).catch(() => {});
+  //
+  // It also keeps this browser's arming fresh on the server, and hears
+  // back if the server has dropped it (a restart without a socket drop,
+  // or its armed-browser limit): then re-arm rather than go on showing
+  // "Profiling" while nothing is recorded.
+  api.fetchApi("/bat/profiler/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: clientId() }),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((d) => {
+      if (d && d.armed === false && state.config.enabled) void resyncArming();
+    })
+    .catch(() => {});
 }
 
 // Claim runs for the submitting tab. Wrapped once, at module load.
