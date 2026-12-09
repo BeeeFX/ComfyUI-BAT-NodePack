@@ -13,7 +13,8 @@ Checks for 🦇 Pose (bat_pose.py, bat_pose_runtime.py, bat_pose_models.py). CPU
    animal black-frame path with its note.
 5. **The downloader** (zip and plain) only installs verified bytes, and the
    pins match models/pose/.pins.txt when that is on disk.
-6. **The unload hook** releases sessions through ComfyUI's free_memory.
+6. **The unload hook** releases sessions through ComfyUI's free_memory; a
+   CUDA session that fails to build falls back to the CPU once, not per frame.
 7. **Real inference**, one CPU run per model on a person crop from the
    README's own screenshot (docs/assets), when the weights are on disk
    (BAT_POSE_MODELS, default /software/ml/models/pose); plus the node and its
@@ -25,6 +26,7 @@ Checks for 🦇 Pose (bat_pose.py, bat_pose_runtime.py, bat_pose_models.py). CPU
 import hashlib
 import importlib.util
 import io
+import logging
 import os
 import sys
 import tempfile
@@ -602,6 +604,58 @@ def test_unload_hook():
         rt._sessions.update(saved)
 
 
+class _ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def test_cuda_fallback_cached():
+    """A CUDA session that fails to build falls back to the CPU once, not per frame."""
+    builds = []
+
+    class FakeSession:
+        def __init__(self, path, sess_options=None, providers=None, provider_options=None):
+            builds.append(providers[0])
+            if providers[0] == "CUDAExecutionProvider":
+                raise RuntimeError("CUDA failure 999: no kernel image")
+            self.providers = providers
+
+    fake_ort = types.SimpleNamespace(
+        SessionOptions=lambda: types.SimpleNamespace(),
+        InferenceSession=FakeSession,
+        get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    saved = dict(rt._sessions)
+    orig = rt._ort, rt._comfy_mm, rt.weights.ensure, os.environ.get("BAT_POSE_ORT_DEVICE")
+    handler = _ListHandler()
+    rt.logger.addHandler(handler)
+    try:
+        rt._sessions.clear()
+        rt._ort, rt._comfy_mm = (lambda: fake_ort), (lambda: None)
+        rt.weights.ensure = lambda key, auto_download=True: f"/fake/{key}.onnx"
+        os.environ.pop("BAT_POSE_ORT_DEVICE", None)
+        got = [rt.session("yolox") for _ in range(300)]       # one call per frame
+        cuda, cpu = builds.count("CUDAExecutionProvider"), builds.count("CPUExecutionProvider")
+        check("a failed CUDA build is tried once over a 300-frame clip", cuda == 1, f"cuda builds={cuda}")
+        check("…the CPU fallback is built once and reused", cpu == 1 and all(s is got[0] for s in got),
+              f"cpu builds={cpu}")
+        check("…with one warning", len(handler.records) == 1, f"warnings={len(handler.records)}")
+        rt.release(reason="test")                             # ComfyUI's "Unload models"
+        rt.session("yolox")
+        check("unloading every model gives CUDA another try",
+              builds.count("CUDAExecutionProvider") == cuda + 1, str(builds[-3:]))
+    finally:
+        rt.logger.removeHandler(handler)
+        rt._ort, rt._comfy_mm, rt.weights.ensure = orig[:3]
+        os.environ["BAT_POSE_ORT_DEVICE"] = orig[3] or "cpu"
+        rt._sessions.clear()
+        rt._sessions.update(saved)
+        getattr(rt, "_cuda_failed", set()).clear()
+
+
 # ---------------------------------------------------------------------------
 # 7. Real inference (CPU)
 # ---------------------------------------------------------------------------
@@ -746,6 +800,7 @@ if __name__ == "__main__":
     test_outputs()
     test_downloader()
     test_unload_hook()
+    test_cuda_fallback_cached()
     test_preview_busy()
     test_real_inference()
     print()

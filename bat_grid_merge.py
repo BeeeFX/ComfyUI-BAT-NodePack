@@ -17,7 +17,8 @@ a hard seam. The weights are normalised per pixel, so the edge tiles that Split
 shifts inward (to stay inside the frame) blend correctly too.
 
 Tiles that were processed at a uniform scale (every tile upscaled 2x, say) are
-placed on a canvas scaled the same way.
+placed on a canvas scaled the same way. An uneven scale (usually a model that
+cropped the tiles) still merges, with a warning on the node pointing at snap_to.
 """
 
 import logging
@@ -159,7 +160,22 @@ class BatGridMerge:
         # Tiles processed at a uniform scale go on a canvas scaled to match.
         sy, sx = th / tile_h, tw / tile_w
         out_h, out_w = max(th, round(height * sy)), max(tw, round(width * sx))
-        if (sy, sx) != (1.0, 1.0):
+        warning = None
+        # A per-axis scale that differs by more than a pixel of rounding is
+        # almost always a model that CROPPED the tiles (a VAE trimming 216 to
+        # 208 rows): merged as a scale, a 1080 plate comes back 1040 tall with
+        # every row shifted. It still merges (a real anamorphic squeeze is
+        # uneven too), but says so where the artist looks, not only in the log.
+        if abs(sx - sy) > 1.0 / tile_h + 1.0 / tile_w:
+            warning = (
+                f"The tiles came back {tw}x{th} but were split at {tile_w}x{tile_h} "
+                f"({sx:.3g}x wide, {sy:.3g}x tall), so the frame comes out {out_w}x{out_h} "
+                f"instead of {round(width * max(sx, sy))}x{round(height * max(sx, sy))} and the "
+                "tiles may be shifted. A model that crops to a multiple (a VAE: 8, 16 or 64) does "
+                "this: set snap_to to that multiple on both Grid Split and Grid Merge."
+            )
+            logger.warning("%s", warning)
+        elif (sy, sx) != (1.0, 1.0):
             logger.info("tiles are %.3gx / %.3gx the split size; merging onto "
                         "a %dx%d canvas.", sx, sy, out_w, out_h)
 
@@ -189,4 +205,7 @@ class BatGridMerge:
                            "(start/end index); the gaps are left black.")
         # In place: a second full-size batch for the quotient doubled the peak.
         out = acc.div_(torch.where(covered, wsum, torch.ones_like(wsum))[None, :, :, None])
+        if warning:
+            # web/bat_grid_merge.js shows it as a warning naming the node.
+            return {"ui": {"bat_warning": [warning]}, "result": (out.to(first.dtype),)}
         return (out.to(first.dtype),)

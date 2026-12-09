@@ -15,13 +15,16 @@ SeC / Points Editor previews stay out of the prompt history.
    run, sends the strip to the editor first.
 3. **Points Editor**: the post-run plate is downscaled to the editor's 1024 px
    but carries the true size (bg_w / bg_h), so the coord space is unchanged.
+4. **Device widget**: the Advanced node's device options are the same whatever
+   GPUs the host has, and a gpuN the host lacks runs on auto with a warning.
 
-Without ComfyUI, 1 prints a skip line and 2-3 still run.
+Without ComfyUI, 1 prints a skip line and 2-4 still run.
 
     python tests/verify_sec_model_management.py
 """
 
 import base64
+import contextlib
 import gc
 import importlib.util
 import io
@@ -323,6 +326,46 @@ def test_points_editor(pe, ui_ref, torch):
     check("a small plate is sent as is", size == (64, 32) and bw == [64] and bh == [32])
 
 
+# ─── 4. device widget ────────────────────────────────────────────────────────
+
+def test_device_widget(rt, adv, torch):
+    """A saved gpuN validates on any host and runs on `auto` where it's missing:
+    a farm GPU is pinned by UUID, so the job sees one GPU whatever the box has."""
+    print("\n4. SeC Advanced: device options don't depend on the host's GPUs")
+    saved = (torch.cuda.is_available, torch.cuda.device_count)
+    try:
+        options = {}
+        for n in (0, 1, 4):
+            torch.cuda.is_available = lambda n=n: n > 0
+            torch.cuda.device_count = lambda n=n: n
+            options[n] = adv.BatSecAdvancedParams.INPUT_TYPES()["required"]["device"][0]
+        check("the same options with 0, 1 or 4 GPUs", options[0] == options[1] == options[4], str(options))
+        check("a workflow saved with gpu1 validates on a 1-GPU host", "gpu1" in options[1], str(options[1]))
+        check("...and the default is still auto", options[1][0] == "auto")
+
+        torch.cuda.is_available, torch.cuda.device_count = (lambda: True), (lambda: 1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                got, err = rt.resolve_device("gpu1"), None
+            except Exception as exc:
+                got, err = None, exc
+            auto = rt.resolve_device("auto")
+        check("gpu1 on a 1-GPU host runs on auto", err is None and got == auto, f"got {got!r} ({err})")
+        check("...with a warning naming the missing GPU", "gpu1" in out.getvalue() and "auto" in out.getvalue(),
+              repr(out.getvalue()))
+        check("gpu0 on a 1-GPU host is still cuda:0", rt.resolve_device("gpu0") == "cuda:0")
+
+        torch.cuda.is_available, torch.cuda.device_count = (lambda: False), (lambda: 0)
+        try:
+            got = rt.resolve_device("gpu0")
+        except Exception as exc:
+            got = exc
+        check("gpu0 with no CUDA runs on auto", got == rt.resolve_device("auto"), repr(got))
+    finally:
+        torch.cuda.is_available, torch.cuda.device_count = saved
+
+
 def main():
     try:
         import torch  # noqa: F401
@@ -339,6 +382,7 @@ def main():
         test_model_management(rt, mm, torch)
     test_segmenter(rt, sg, ui_ref, torch)
     test_points_editor(pe, ui_ref, torch)
+    test_device_widget(rt, sys.modules["batpack_secmm.bat_sec_advanced"], torch)
 
     print()
     if _failures:
