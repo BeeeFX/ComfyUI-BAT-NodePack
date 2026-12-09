@@ -223,6 +223,12 @@ def to_frame(locs, input_wh, center, scale):
 _sessions = OrderedDict()        # (path, provider) -> session
 _sessions_lock = threading.RLock()
 _MAX_SESSIONS = 3                # the detector + two pose models
+# Weights paths whose CUDA session failed to build. Without this every frame
+# asked for the CUDA key, missed (the fallback is cached under the CPU key),
+# failed again and built a new CPU session: ~300 builds and warnings on a
+# 300-frame clip. Cleared by an unload of every model, so "Unload models"
+# (after fixing the GPU, say) gives CUDA another try.
+_cuda_failed = set()
 
 
 def _comfy_mm():
@@ -270,6 +276,8 @@ def session(key, auto_download=True):
     path = weights.ensure(key, auto_download)
     ort = _ort()
     provs = _providers()
+    if provs[0][0] != "CPUExecutionProvider" and path in _cuda_failed:
+        provs = [("CPUExecutionProvider", {})]
     ck = (path, provs[0][0])
     with _sessions_lock:
         s = _sessions.get(ck)
@@ -285,7 +293,9 @@ def session(key, auto_download=True):
         except Exception as e:
             if provs[0][0] == "CPUExecutionProvider":
                 raise
-            logger.warning("CUDA session for %s failed (%s); using the CPU", path, e)
+            logger.warning("CUDA session for %s failed (%s); using the CPU until "
+                           "ComfyUI unloads all models", path, e)
+            _cuda_failed.add(path)
             ck = (path, "CPUExecutionProvider")
             s = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
         _sessions[ck] = s
@@ -300,6 +310,8 @@ def release(gpu_only=False, reason=""):
         drop = [k for k in _sessions if not gpu_only or k[1] != "CPUExecutionProvider"]
         for k in drop:
             _sessions.pop(k, None)
+        if not gpu_only:
+            _cuda_failed.clear()
     if drop:
         logger.info("released %d ONNX session(s)%s", len(drop), f" ({reason})" if reason else "")
         gc.collect()
