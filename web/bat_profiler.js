@@ -193,11 +193,19 @@ function runsForTab() {
  */
 function reconcileRuns(runs) {
   for (const r of runs) {
-    if (r.status !== "running" || r.ended) continue;
+    if (r.ended || (r.status !== "running" && r.status !== "lost")) continue;
     if (r.prompt_id === state.liveRun) continue;
     if (r.prompt_id === state.backendCurrent) continue;
-    r.status = "lost";
-    store.markDirty(r.workflow || state.wfKey);
+    if (r.status === "running") {
+      r.status = "lost";
+      store.markDirty(r.workflow || state.wfKey, r.prompt_id);
+    }
+    // "Lost" is the verdict only while nothing says otherwise. An end
+    // message dropped with the socket, or one that arrived while the page
+    // was reloading, looks exactly the same from here — and calling that
+    // an OOM kill sends the reader after the wrong run. If the server
+    // still has the run it knows how it ended; ask once.
+    void catchUpRun(r.prompt_id);
   }
   return runs;
 }
@@ -295,7 +303,11 @@ async function fetchSystem() {
 async function fetchState() {
   try {
     const cid = clientId();
+    // No client id yet means no runs in the answer, so nothing to restore:
+    // ask again once the socket has given us one.
+    if (!cid) stateOnFirstStatus = true;
     const q = cid ? `?client_id=${encodeURIComponent(cid)}` : "";
+    const before = state.liveRun;
     const res = await api.fetchApi(`/bat/profiler/state${q}`);
     if (!res.ok) return;
     const data = await res.json();
@@ -305,7 +317,99 @@ async function fetchState() {
     // will actually apply.
     if (!state.config.enabled) Object.assign(state.config, state.measure);
     state.backendCurrent = data.current || null;
+    // A start event that landed while we waited is newer than this answer.
+    if (!cid || state.liveRun !== before) return;
+    // Restore the live run. After a reload mid-run nothing else sets it,
+    // and core's `executing` events (bare ids since 1.58) attribute to it:
+    // without it a run killed from here on has an empty "DIED IN".
+    state.liveRun = data.current || null;
+    if (data.current) await adoptRun(data.current);
+    // The run we were following is no longer the one executing, and its
+    // end message never came — the socket dropped. Reconcile it with the
+    // server instead of letting the next run relabel it "lost".
+    if (before && before !== data.current) await catchUpRun(before);
   } catch (e) { /* backend older than the panel — degrade quietly */ }
+}
+
+function runUrl(promptId, samples) {
+  return `/bat/profiler/run/${encodeURIComponent(promptId)}`
+    + `?client_id=${encodeURIComponent(clientId() || "")}&samples=${samples ? 1 : 0}`;
+}
+
+function fileNodes(promptId, recs) {
+  for (const rec of recs || []) {
+    let title = null;
+    try { title = resolveNode(rec)?.node?.title || null; } catch (e) { /* ignore */ }
+    store.upsertNode(promptId, rec, title);
+  }
+}
+
+/** Make sure the live run has a record to write into: the stored one if
+ *  the page wrote it before a reload, else the server's copy so far. */
+async function adoptRun(promptId) {
+  const hit = store.findRun(promptId);
+  if (hit) {
+    // The server says it is executing, whatever a stale page concluded.
+    if (hit.run.status === "lost") {
+      hit.run.status = "running";
+      store.markDirty(hit.wfKey, promptId);
+    }
+    return;
+  }
+  try {
+    const res = await api.fetchApi(runUrl(promptId, true));
+    if (!res.ok) return;
+    const run = await res.json();
+    if (store.findRun(promptId)) return;   // a live event got there first
+    store.beginRun(run.workflow || keyForRun(promptId), run);
+    fileNodes(promptId, run.nodes);
+    if (run.samples?.length) store.pushSamples(promptId, run.samples);
+  } catch (e) { /* the live stream still fills it from here on */ }
+}
+
+/**
+ * Ask the server how a run this page never saw end actually ended.
+ *
+ * Only the server's word changes anything: a run it reports finished is
+ * filed as finished, with its final node records; one still executing
+ * becomes the live run again. A run it does not know (it restarted —
+ * the OOM-kill case — or the run aged out of its history) is left for
+ * reconcileRuns to call "lost". Asked once per run per page; a network
+ * failure allows another try after a pause, since every render calls this.
+ */
+const caughtUp = new Map();   // prompt_id -> when it may be asked again
+async function catchUpRun(promptId) {
+  if (!promptId || !clientId()) return;
+  if ((caughtUp.get(promptId) || 0) > Date.now()) return;
+  caughtUp.set(promptId, Infinity);
+  let run = null;
+  try {
+    const res = await api.fetchApi(runUrl(promptId, false));
+    if (res.status === 404) {
+      if (state.liveRun === promptId) state.liveRun = null;
+      scheduleRender();
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    run = await res.json();
+  } catch (e) {
+    caughtUp.set(promptId, Date.now() + 30000);
+    return;
+  }
+  const hit = store.findRun(promptId);
+  if (!hit) return;
+  if (run.status === "running" || !run.ended) {
+    caughtUp.delete(promptId);
+    hit.run.status = "running";
+    state.liveRun = promptId;
+    store.markDirty(hit.wfKey, promptId);
+  } else {
+    fileNodes(promptId, run.nodes);
+    store.endRun(promptId, run);
+    if (state.liveRun === promptId) state.liveRun = null;
+    pendingClaims.delete(String(promptId));
+  }
+  scheduleRender();
 }
 
 /**
@@ -366,6 +470,7 @@ async function restoreArming() {
  * `config.enabled` is from before the restart.
  */
 let armOnFirstStatus = false;
+let stateOnFirstStatus = false;
 async function resyncArming() {
   await fetchState();
   await restoreArming();
@@ -374,10 +479,11 @@ async function resyncArming() {
 
 api.addEventListener("reconnected", () => { void resyncArming(); });
 // `status` fires on every queue change, so this only acts once, and only
-// when setup (or a click) found no client id to arm with.
+// when setup (or a click) found no client id to arm with or to ask
+// /state about.
 api.addEventListener("status", () => {
-  if (!armOnFirstStatus || !clientId()) return;
-  armOnFirstStatus = false;
+  if (!(armOnFirstStatus || stateOnFirstStatus) || !clientId()) return;
+  armOnFirstStatus = stateOnFirstStatus = false;
   void resyncArming();
 });
 
@@ -405,7 +511,21 @@ function heartbeat() {
   // broadcast while somebody is listening. Node and run records arrive
   // regardless, so a run profiled with the panel shut is still fully
   // recorded — it just has no chart.
-  api.fetchApi("/bat/profiler/subscribe", { method: "POST" }).catch(() => {});
+  //
+  // It also keeps this browser's arming fresh on the server, and hears
+  // back if the server has dropped it (a restart without a socket drop,
+  // or its armed-browser limit): then re-arm rather than go on showing
+  // "Profiling" while nothing is recorded.
+  api.fetchApi("/bat/profiler/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id: clientId() }),
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((d) => {
+      if (d && d.armed === false && state.config.enabled) void resyncArming();
+    })
+    .catch(() => {});
 }
 
 // Claim runs for the submitting tab. Wrapped once, at module load.
@@ -555,7 +675,7 @@ api.addEventListener("executing", (ev) => {
   // A heartbeat of "we were still alive at this moment", so the report
   // can say how long the doomed node ran before the lights went out.
   hit.run.lastSeen = Date.now() / 1000;
-  store.markDirty(hit.wfKey);
+  store.markDirty(hit.wfKey, hit.run.prompt_id);
 });
 
 api.addEventListener("bat.profiler.samples", (ev) => {

@@ -210,6 +210,42 @@ def configure(client_id: Optional[str], patch: Any) -> bool:
         return True
 
 
+def _connected_clients() -> Optional[set]:
+    """Client ids with an open websocket right now, or None if the server
+    cannot tell us (no PromptServer, as in tests and API-only use)."""
+    try:
+        from server import PromptServer
+        sockets = getattr(PromptServer.instance, "sockets", None)
+        if not isinstance(sockets, dict):
+            return None
+        # A copy: the event loop adds and removes sockets as tabs come and go.
+        return {str(k) for k in list(sockets)}
+    except Exception:
+        return None
+
+
+def _trim_armed_locked(keep: str) -> None:
+    """Bring the registry back to _ARMED_LIMIT. Caller holds _lock.
+
+    Closed tabs never disarm, so on a server that runs for weeks the list
+    fills with browsers that are long gone — and dropping simply the
+    oldest arming then hit a still-open browser whose panel went on
+    saying "Profiling". So forget the clients with no open socket first;
+    only if that is not enough, drop the least recently seen (an armed
+    entry is refreshed by every panel heartbeat). Never ``keep``, the
+    client arming right now.
+    """
+    live = _connected_clients()
+    if live is not None:
+        for k in [k for k in _armed if k != keep and k not in live]:
+            _armed.pop(k, None)
+    excess = len(_armed) - _ARMED_LIMIT
+    if excess > 0:
+        old = sorted((kv for kv in _armed.items() if kv[0] != keep), key=lambda kv: kv[1]["t"])
+        for k, _ in old[:excess]:
+            _armed.pop(k, None)
+
+
 def arm(client_id: Optional[str], enabled: bool, config: Any = None) -> None:
     if not client_id:
         return
@@ -222,8 +258,7 @@ def arm(client_id: Optional[str], enabled: bool, config: Any = None) -> None:
             entry["t"] = time.time()
             entry["config"].update(_clean_config(config))
             if len(_armed) > _ARMED_LIMIT:
-                for k, _ in sorted(_armed.items(), key=lambda kv: kv[1]["t"])[:len(_armed) - _ARMED_LIMIT]:
-                    _armed.pop(k, None)
+                _trim_armed_locked(client_id)
         else:
             _armed.pop(client_id, None)
     if enabled:
@@ -251,11 +286,24 @@ _SUBSCRIBE_TTL = 20.0
 _last_subscribe = 0.0
 
 
-def note_subscriber() -> None:
-    """An open panel wants the live sample stream."""
+def note_subscriber(client_id: Optional[str] = None) -> bool:
+    """An open panel wants the live sample stream. Returns whether that
+    panel's browser is armed, so a panel the server has forgotten (a
+    restart, or the registry limit) can re-arm instead of claiming to be
+    profiling."""
     global _last_subscribe
     _last_subscribe = time.time()
+    armed = False
+    if client_id:
+        with _lock:
+            entry = _armed.get(str(client_id))
+            if entry is not None:
+                # Proof of life: an armed browser that is still open must
+                # not be the one the registry limit drops.
+                entry["t"] = time.time()
+                armed = True
     ensure_sampler()
+    return armed
 
 
 def _has_subscriber() -> bool:
@@ -727,7 +775,11 @@ def _send(event: str, data: Dict[str, Any], sid: Optional[str] = None) -> None:
 class Sampler(threading.Thread):
     def __init__(self):
         super().__init__(name="BAT-Profiler-Sampler", daemon=True)
-        self._stop = threading.Event()
+        # Not "_stop": that name is Thread._stop(), which threading's
+        # after-fork cleanup calls on every thread. An Event there made
+        # each fork in the process (a subprocess helper, a dataloader)
+        # log a TypeError and leave the child's thread table half-reset.
+        self._stop_evt = threading.Event()
         # Idling between runs must not delay the first sample of the
         # next one: _begin_run wakes the thread rather than letting it
         # sleep out its idle interval. Without this a short run finishes
@@ -773,7 +825,7 @@ class Sampler(threading.Thread):
     # -- loop ---------------------------------------------------------
     def run(self) -> None:
         last_flush = 0.0
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             try:
                 with _lock:
                     run = _current
@@ -848,7 +900,7 @@ class Sampler(threading.Thread):
         self._wake.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
         self._wake.set()
 
 

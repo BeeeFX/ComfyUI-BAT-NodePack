@@ -285,6 +285,41 @@ def t_records():
 t_records()
 
 # ─────────────────────────────────────────────────────────────────────
+print("\n[3b] sampler thread survives a fork")
+
+
+def t_sampler_fork():
+    """threading's after-fork cleanup calls ``thread._stop()`` on every
+    thread but the forking one. The sampler used to keep its stop Event
+    in ``self._stop``, shadowing that method: every fork in the process
+    logged a TypeError and left the child's thread table half-cleaned.
+    Call it exactly the way the cleanup does."""
+    import threading
+    s = prof.Sampler()
+    check("the sampler does not shadow Thread._stop",
+          "_stop" not in vars(s) and callable(s._stop)
+          and not isinstance(s._stop, threading.Event),
+          f"_stop is {type(s._stop).__name__}")
+    s.start()
+    s.stop()
+    try:
+        # join() itself calls self._stop() once the thread has ended.
+        s.join(5)
+        s._stop()          # what threading._after_fork() does to it
+        err = None
+    except Exception as e:
+        err = repr(e)
+    check("join and after-fork cleanup can stop the sampler thread", err is None, err or "")
+    try:
+        alive = s.is_alive()   # also reaches _stop() on an ended thread
+    except Exception as e:
+        alive = repr(e)
+    check("stop() still ends the loop", alive is False, str(alive))
+
+
+t_sampler_fork()
+
+# ─────────────────────────────────────────────────────────────────────
 print("\n[4] hooks install against the real execution module")
 
 
@@ -467,6 +502,199 @@ def t_failures():
 t_failures()
 
 # ─────────────────────────────────────────────────────────────────────
+print("\n[4c] REST routes")
+
+
+class FakeServer:
+    """Stands in for ``server.PromptServer`` while a test needs one: a
+    real aiohttp route table to register on, and the socket map
+    (client_id -> websocket) core keeps of connected browsers."""
+    def __init__(self):
+        from aiohttp import web
+        self.routes = web.RouteTableDef()
+        self.sockets = {}
+
+    def send_sync(self, *a, **k):
+        pass
+
+
+class fake_server_module:
+    """Swap a stub ``server`` module in for the duration of a block."""
+    def __init__(self, inst):
+        self.inst = inst
+
+    def __enter__(self):
+        self.saved = sys.modules.get("server")
+        mod = types.ModuleType("server")
+        mod.PromptServer = types.SimpleNamespace(instance=self.inst)
+        sys.modules["server"] = mod
+        return self.inst
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            sys.modules.pop("server", None)
+        else:
+            sys.modules["server"] = self.saved
+
+
+def load_api(srv):
+    """Load bat_profiler_api.py against ``prof`` and a fake server, and
+    return its handlers by path. It imports the profiler package-relative,
+    so give it a throwaway package whose bat_profiler is the module under
+    test."""
+    pkg = types.ModuleType("batprof_pkg")
+    pkg.__path__ = [PACK]
+    pkg.bat_profiler = prof
+    sys.modules["batprof_pkg"] = pkg
+    sys.modules["batprof_pkg.bat_profiler"] = prof
+    with fake_server_module(srv):
+        spec = importlib.util.spec_from_file_location(
+            "batprof_pkg.bat_profiler_api", os.path.join(PACK, "bat_profiler_api.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return {(r.method, r.path): r.handler for r in srv.routes}
+
+
+def call(handler, query=None, match=None, body=None):
+    """Run a route handler on a minimal request; returns (status, json)."""
+    import asyncio
+
+    async def read_json():
+        return body
+    req = types.SimpleNamespace(query=query or {}, match_info=match or {},
+                                can_read_body=body is not None, json=read_json)
+    res = asyncio.run(handler(req))
+    return res.status, json.loads(res.text)
+
+
+API_SRV = FakeServer()
+API = load_api(API_SRV)
+
+
+def t_state_starts_nothing():
+    """Every page load calls /state, panel open or not. It used to count
+    as a subscription and start the sampler thread for anyone who opened
+    ComfyUI — the docstrings promise a box where nobody profiles has no
+    profiler thread at all."""
+    saved, saved_sub = prof._sampler, prof._last_subscribe
+    prof._sampler, prof._last_subscribe = None, 0.0
+    try:
+        st, body = call(API[("GET", "/bat/profiler/state")], {"client_id": "page-load"})
+        check("/state answers", st == 200 and "config" in body, f"{st} {body}")
+        check("/state does not start the sampler", prof._sampler is None,
+              "opening ComfyUI started a profiler thread")
+        check("/state is not a live-stream subscription", not prof._has_subscriber())
+        st, _ = call(API[("POST", "/bat/profiler/subscribe")])
+        check("/subscribe (an open panel) does start it",
+              st == 200 and prof._sampler is not None and prof._sampler.is_alive())
+        first = prof._sampler
+        first.stop()
+        first.join(5)
+        prof._sampler = None
+        prof.arm("arming-client", True)
+        check("arming starts it too", prof._sampler is not None and prof._sampler.is_alive())
+        prof.arm("arming-client", False)
+    finally:
+        if prof._sampler is not None and prof._sampler is not saved:
+            prof._sampler.stop()
+            prof._sampler.join(5)
+        prof._sampler, prof._last_subscribe = saved, saved_sub
+
+
+t_state_starts_nothing()
+
+
+def t_run_route_owner():
+    """/run/{id} is the catch-up path the panel uses after a dropped socket
+    or a reload. It skipped the client check /state has, so any browser
+    could read anybody's run — workflow path included — by id."""
+    mine = prof.RunRecord("pr-a", "A")
+    mine.workflow = "wf/a-secret.json"
+    mine.ended, mine.status = mine.started + 1, "ok"
+    prof._history.append(mine)
+    route = API[("GET", "/bat/profiler/run/{prompt_id}")]
+    try:
+        st, body = call(route, {"client_id": "A"}, {"prompt_id": "pr-a"})
+        check("/run serves the caller's own run",
+              st == 200 and body.get("prompt_id") == "pr-a" and body.get("status") == "ok",
+              f"{st} {body}")
+        st, body = call(route, {"client_id": "B"}, {"prompt_id": "pr-a"})
+        check("/run refuses another client's run", st == 404 and "a-secret" not in json.dumps(body),
+              f"{st} {body}")
+        st, body = call(route, {}, {"prompt_id": "pr-a"})
+        check("/run refuses a caller with no client id", st == 404, f"{st} {body}")
+    finally:
+        prof._history.clear()
+
+
+t_run_route_owner()
+
+
+def t_armed_eviction():
+    """The armed registry holds _ARMED_LIMIT browsers and used to drop the
+    oldest arming. Closed tabs never disarm, so on a server up for weeks it
+    filled with dead tabs and then dropped a still-open browser — whose
+    panel went on saying "Profiling" while nothing was recorded."""
+    srv = FakeServer()
+    saved = dict(prof._armed)
+    limit = prof._ARMED_LIMIT
+    subscribe = API[("POST", "/bat/profiler/subscribe")]
+
+    def fill(names):
+        prof._armed.clear()
+        for i, n in enumerate(names):
+            prof._armed[n] = {"t": 1000.0 + i, "config": prof._default_client_config()}
+
+    try:
+        with fake_server_module(srv):
+            # Oldest arming is a browser that is still open; the second
+            # oldest is a tab closed long ago.
+            names = ["still-open", "closed-tab"] + [f"c{i}" for i in range(limit - 2)]
+            fill(names)
+            srv.sockets = {n: object() for n in names if n != "closed-tab"}
+            srv.sockets["newcomer"] = object()
+            prof.arm("newcomer", True)
+            check("a closed tab is pruned before an open browser is evicted",
+                  "closed-tab" not in prof._armed and prof.is_armed("still-open")
+                  and prof.is_armed("newcomer") and len(prof._armed) <= limit,
+                  f"armed: still-open={prof.is_armed('still-open')} "
+                  f"closed-tab={'closed-tab' in prof._armed} n={len(prof._armed)}")
+
+            # Everyone connected: the least recently *seen* goes, and an
+            # open panel's heartbeat counts as being seen.
+            names = ["panel-open"] + [f"d{i}" for i in range(limit - 1)]
+            fill(names)
+            srv.sockets = {n: object() for n in names + ["newcomer2"]}
+            st, body = call(subscribe, body={"client_id": "panel-open"})
+            check("a heartbeat reports the browser armed", st == 200 and body.get("armed") is True,
+                  f"{st} {body}")
+            prof.arm("newcomer2", True)
+            check("a browser whose panel heartbeats is not the one evicted",
+                  prof.is_armed("panel-open") and not prof.is_armed("d0")
+                  and len(prof._armed) <= limit,
+                  f"panel-open={prof.is_armed('panel-open')} d0={prof.is_armed('d0')}")
+            st, body = call(subscribe, body={"client_id": "d0"})
+            check("a dropped browser hears it is no longer armed",
+                  body.get("armed") is False, str(body))
+            st, body = call(subscribe)
+            check("an older panel's empty heartbeat still works", st == 200 and body.get("ok"),
+                  str(body))
+
+        # No server to ask (API-only use, tests): still bounded, by age.
+        with fake_server_module(None):
+            fill([f"e{i}" for i in range(limit)])
+            prof.arm("e-new", True)
+            check("without a socket list the registry stays bounded",
+                  len(prof._armed) <= limit and prof.is_armed("e-new"))
+    finally:
+        prof._armed.clear()
+        prof._armed.update(saved)
+
+
+t_armed_eviction()
+
+# ─────────────────────────────────────────────────────────────────────
 print("\n[5] frontend")
 
 
@@ -568,6 +796,156 @@ def t_frontend():
 
 
 t_frontend()
+
+
+def t_store_budget():
+    """The run and workflow counts alone let the store grow to ~30 MB, six
+    times the ~5 MB origin quota it shares with ComfyUI's drafts. Four or
+    five profiled workflows filled it, and the quota fallback then dropped
+    half the workflows — the crash record included, which is the one thing
+    the store exists to keep."""
+    print("\nbrowser store stays inside its byte budget")
+    try:
+        import quickjs
+    except Exception as e:
+        check("quickjs available", False, f"{e!r}")
+        return
+    src = open(os.path.join(PACK, "web", "bat_profiler_store.js")).read()
+    src = src.replace("export class", "class").replace("export function", "function")
+    src = src.replace("export const", "const")
+    budget = 1_000_000      # ~2 MB as browsers count it (UTF-16)
+
+    def store_ctx(quota="Infinity"):
+        ctx = quickjs.Context()
+        ctx.eval("""
+          var QUOTA = %s;
+          var _store = {};
+          function sizeOf(pred) {
+            var n = 0;
+            for (var k in _store) if (pred(k)) n += k.length + _store[k].length;
+            return n;
+          }
+          // Throws like a browser at the origin quota, counting every key.
+          var localStorage = {
+            getItem: function(k){ return (k in _store) ? _store[k] : null; },
+            setItem: function(k, v){
+              v = String(v);
+              var old = (k in _store) ? k.length + _store[k].length : 0;
+              if (sizeOf(function(){ return true; }) - old + k.length + v.length > QUOTA)
+                throw new Error("QuotaExceededError");
+              _store[k] = v;
+            },
+            removeItem: function(k){ delete _store[k]; }
+          };
+          var setTimeout = function(fn){ return 0; };
+          var clearTimeout = function(){};
+          function profUsed() {
+            return sizeOf(function(k){ return k.indexOf("bat.profiler.") === 0; });
+          }
+          // A heavy run: 200 node records and a full sample buffer, ~200k chars.
+          function fatNodes() {
+            var o = {};
+            for (var i = 0; i < 200; i++) o[String(i)] = {node_id: String(i),
+              class_type: "KSampler", duration: 1.5, ram_peak: 123456789,
+              vram_peak: 987654321, bytes_out: 1234567, desc_out: "81x1024x1024x3 float32",
+              pad: "x".repeat(300)};
+            return o;
+          }
+          function fatSamples(started) {
+            var smp = [];
+            for (var j = 0; j < 900; j++) smp.push({t: started + j * 0.2, ram: 8e9 + j,
+              sys: 2e10 + j, sys_total: 1.3e11, vram: 1e9 + j, res: 1.2e9, node: "7"});
+            return smp;
+          }
+          function fatRun(s, wf, pid, started, status) {
+            s.beginRun(wf, {prompt_id: pid, started: started});
+            var nodes = fatNodes();
+            for (var k in nodes) s.upsertNode(pid, nodes[k], "Node " + k);
+            s.pushSamples(pid, fatSamples(started));
+            if (status) s.endRun(pid, {status: status, ended: started + 60});
+          }
+          function has(s, wf, pid) {
+            return s.listRuns(wf).some(function(r){ return r.prompt_id === pid; });
+          }
+        """ % quota)
+        ctx.eval(src)
+        return ctx
+
+    # Five workflows, eight heavy runs each; run 20 is a crash, the newest
+    # (39) is still running.
+    ctx = store_ctx()
+    ctx.eval("""
+      var s = new ProfilerStore(localStorage);
+      for (var i = 0; i < 40; i++)
+        fatRun(s, "wf/w" + (i % 5), "p" + i, 1000 + i * 100,
+               i === 39 ? null : (i === 20 ? "error" : "ok"));
+      s.flush();
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    used = ctx.eval("profUsed()")
+    check("many heavy runs stay under ~2 MB", used <= budget, f"{used} chars stored")
+    check("the newest run is kept", ctx.eval('has(s2, "wf/w4", "p39")'))
+    check("the newest crash record is kept", ctx.eval('has(s2, "wf/w0", "p20")'))
+    check("the oldest runs go first", not ctx.eval('has(s2, "wf/w1", "p1")')
+          and ctx.eval('has(s2, "wf/w3", "p38")'))
+
+    # The origin quota is shared: here ComfyUI's drafts already hold
+    # 500k, so it runs out before our own budget does. The crash (a run
+    # that never ended — an OOM kill) is in the least recently used
+    # workflow, which is exactly what halving the workflows threw away.
+    ctx = store_ctx(quota=1_200_000)
+    ctx.eval("""
+      _store["Comfy.Workflow.Drafts"] = "d".repeat(500000);
+      var s = new ProfilerStore(localStorage);
+      fatRun(s, "wf/crash", "c0", 500, null);
+      var threw = null;
+      try {
+        for (var i = 0; i < 8; i++) fatRun(s, "wf/other" + i, "o" + i, 1000 + i * 100, "ok");
+        s.flush();
+      } catch (e) { threw = String(e); }
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    check("a full origin quota does not throw", ctx.eval("threw") is None, str(ctx.eval("threw")))
+    check("quota pressure keeps the crash record", ctx.eval('has(s2, "wf/crash", "c0")'))
+    check("quota pressure keeps the newest run", ctx.eval('has(s2, "wf/other7", "o7")'))
+    check("other packs' keys are left alone",
+          ctx.eval('(_store["Comfy.Workflow.Drafts"] || "").length') == 500000)
+
+    # Retro-compat: v1 kept every run of a workflow in one key. Its data
+    # must still load (and then fit the budget), crash record included.
+    ctx = store_ctx()
+    ctx.eval("""
+      var v1 = {workflows: {}};
+      for (var w = 0; w < 3; w++) {
+        var wf = "wf/old" + w, runs = [];
+        for (var r = 5; r >= 0; r--) {
+          var t = 100 + w * 10 + r;
+          runs.push({prompt_id: "v" + w + "_" + r, workflow: wf, started: t,
+                     ended: (w === 0 && r === 1) ? null : t + 5,
+                     status: (w === 0 && r === 1) ? "lost" : "ok",
+                     baseline: {}, config: null, nodes: fatNodes(),
+                     order: [], samples: fatSamples(t), titles: {}});
+        }
+        var bk = "bat.profiler.v1.wf." + hashKey(wf);
+        _store[bk] = JSON.stringify({workflow: wf, runs: runs});
+        v1.workflows[wf] = {seen: w, bucket: bk};
+      }
+      _store["bat.profiler.v1.index"] = JSON.stringify(v1);
+      var before = profUsed();
+      var s = new ProfilerStore(localStorage);
+      var old2 = s.listRuns("wf/old2").map(function(r){ return r.prompt_id; });
+      var s2 = new ProfilerStore(localStorage);
+    """)
+    check("v1 data loads without error",
+          ctx.eval("old2.length") > 0 and ctx.eval('old2[0]') == "v2_5",
+          ctx.eval("JSON.stringify(old2)"))
+    check("v1 data is brought under the budget",
+          ctx.eval("profUsed()") <= budget,
+          f"{ctx.eval('before')} -> {ctx.eval('profUsed()')} chars")
+    check("v1 crash record survives the move", ctx.eval('has(s2, "wf/old0", "v0_1")'))
+
+
+t_store_budget()
 
 # ─────────────────────────────────────────────────────────────────────
 print("\n[5b] queuePrompt passthrough")
@@ -705,6 +1083,182 @@ def t_subgraph_titles():
 
 
 t_subgraph_titles()
+
+
+def t_live_run_catch_up():
+    """The crash report blamed the wrong run in two ways. A "run ended"
+    message lost with a dropped socket left `liveRun` set, so the next run
+    relabelled the finished one "lost" — an OOM kill, as far as the report
+    was concerned. And after a reload mid-run `liveRun` was never restored,
+    so core's `executing` events had no run to land in and a run killed
+    from then on had an empty "DIED IN". The real panel functions run here
+    against the real store, a stub localStorage and a scripted backend."""
+    print("\nlive run survives a dropped socket and a reload")
+    try:
+        import quickjs
+    except Exception as e:
+        check("quickjs available", False, f"{e!r}")
+        return
+    src = open(os.path.join(PACK, "web", "bat_profiler.js")).read()
+
+    def slice_fn(name):
+        """A top-level function, sliced out (async included), or "" if
+        this version of the panel has no such function."""
+        i = src.find(f"\nfunction {name}(")
+        if i < 0:
+            i = src.find(f"\nasync function {name}(")
+        if i < 0:
+            return ""
+        j = src.index("{", src.index(")", i))
+        depth, k = 0, j
+        while True:
+            depth += {"{": 1, "}": -1}.get(src[k], 0)
+            if depth == 0:
+                break
+            k += 1
+        return src[i + 1:k + 1]
+
+    store_src = open(os.path.join(PACK, "web", "bat_profiler_store.js")).read()
+    store_src = store_src.replace("export class", "class").replace(
+        "export function", "function").replace("export const", "const")
+    h = src[src.index('api.addEventListener("executing", (ev) => {'):]
+    h = h[:h.index("\n});\n") + 5]
+    caught = [ln for ln in src.splitlines() if ln.startswith("const caughtUp")]
+
+    def page():
+        ctx = quickjs.Context()
+        ctx.eval("""
+          var _store = {};
+          var localStorage = {
+            getItem: function(k){ return (k in _store) ? _store[k] : null; },
+            setItem: function(k, v){ _store[k] = String(v); },
+            removeItem: function(k){ delete _store[k]; }
+          };
+          var setTimeout = function(){ return 0; };
+          var clearTimeout = function(){};
+          var ROUTES = {}, calls = [], listeners = {};
+          var api = {
+            clientId: "me",
+            addEventListener: function(t, f){ listeners[t] = f; },
+            fetchApi: function(url) {
+              calls.push(url);
+              var path = url.split("?")[0];
+              var body = ROUTES[path];
+              return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200,
+                                       json: function(){ return Promise.resolve(body); } });
+            }
+          };
+          var app = { graph: { getNodeById: function(){ return null; } } };
+          var state = { liveRun: null, backendCurrent: null, config: { enabled: true },
+                        measure: {}, capabilities: {}, wfKey: "wf/a" };
+          var pendingClaims = new Map();
+          var armOnFirstStatus = false, stateOnFirstStatus = false;
+          function currentKey() { return "wf/current"; }
+          function scheduleRender() {}
+          async function restoreArming() {}
+        """)
+        ctx.eval(store_src)
+        ctx.eval("var store = new ProfilerStore(localStorage);")
+        for fn in ("clientId", "resolveNode", "keyForRun", "reconcileRuns", "fetchState",
+                   "resyncArming", "runUrl", "fileNodes", "adoptRun", "catchUpRun"):
+            code = slice_fn(fn)
+            if code:
+                ctx.eval(code)
+        for ln in caught:
+            ctx.eval(ln)
+        ctx.eval(h)
+        return ctx
+
+    def drain(ctx):
+        while ctx.execute_pending_job():
+            pass
+
+    def status(ctx, pid):
+        return ctx.eval(f'(function(){{ var h = store.findRun("{pid}"); return h ? h.run.status : "missing"; }})()')
+
+    # 1. The socket drops while p1 finishes, so its end message never
+    #    arrives. On reconnect the server says nothing is executing.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p1", started: 100});
+      state.liveRun = "p1";
+      ROUTES["/bat/profiler/state"] = {current: null, config: {enabled: true}, capabilities: {}};
+      ROUTES["/bat/profiler/run/p1"] = {prompt_id: "p1", status: "ok", started: 100, ended: 160,
+        nodes: [{node_id: "9", class_type: "VAEDecode", duration: 1}]};
+      resyncArming();                                   // the "reconnected" handler
+    """)
+    drain(ctx)
+    # The next run starts, as the bat.profiler.run start handler does it.
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p2", started: 200});
+      state.liveRun = "p2";
+      reconcileRuns(store.listRuns("wf/a"));
+    """)
+    drain(ctx)
+    check("a run whose end message was lost is filed as finished, not lost",
+          status(ctx, "p1") == "ok", f"got {status(ctx, 'p1')}")
+    check("... with the records it missed",
+          ctx.eval('!!(store.findRun("p1") && store.findRun("p1").run.nodes["9"])'))
+    check("the catch-up asks for this client's run only",
+          ctx.eval('calls.some(function(u){ return u.indexOf("/bat/profiler/run/p1?client_id=me") === 0; })'),
+          ctx.eval("JSON.stringify(calls)"))
+    check("the new run is the live one", ctx.eval("state.liveRun") == "p2")
+
+    # 2. The server was restarted (OOM-killed) meanwhile: it does not
+    #    know the run, so it really is lost.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p5", started: 500});
+      state.liveRun = "p5";
+      ROUTES["/bat/profiler/state"] = {current: null, config: {enabled: true}, capabilities: {}};
+      resyncArming();
+    """)
+    drain(ctx)
+    ctx.eval('reconcileRuns(store.listRuns("wf/a"));')
+    drain(ctx)
+    check("a run the restarted server never heard of is still lost",
+          status(ctx, "p5") == "lost" and ctx.eval("state.liveRun") is None,
+          f"status {status(ctx, 'p5')}, liveRun {ctx.eval('state.liveRun')}")
+
+    # 3. Reload mid-run: the page wrote p3 down, then reloaded. The new
+    #    page's store has nothing loaded, and /state says p3 is executing.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/b", {prompt_id: "p3", started: 300});
+      store.flush();
+      store = new ProfilerStore(localStorage);          // the reload
+      ROUTES["/bat/profiler/state"] = {current: "p3", config: {enabled: true}, capabilities: {}};
+      fetchState();
+    """)
+    drain(ctx)
+    check("a reload mid-run restores the live run", ctx.eval("state.liveRun") == "p3",
+          str(ctx.eval("state.liveRun")))
+    ctx.eval('listeners.executing({ detail: "42" })')
+    check("the node executing after the reload is recorded for DIED IN",
+          ctx.eval('(function(){ var h = store.findRun("p3");'
+                   ' return h && h.run.inflight ? h.run.inflight.node_id : null; })()') == "42")
+    check("... in the run it belongs to, not a duplicate",
+          ctx.eval('store.listRuns("wf/b").length') == 1
+          and ctx.eval('store.listRuns("wf/current").length') == 0)
+
+    # 4. Reload mid-run before the page wrote anything: catch up from the
+    #    server's copy.
+    ctx = page()
+    ctx.eval("""
+      ROUTES["/bat/profiler/state"] = {current: "p4", config: {enabled: true}, capabilities: {}};
+      ROUTES["/bat/profiler/run/p4"] = {prompt_id: "p4", status: "running", started: 400,
+        ended: null, workflow: "wf/c", baseline: {}, samples: [{t: 400.2, ram: 1}],
+        nodes: [{node_id: "1", class_type: "LoadImage", duration: 0.1}]};
+      fetchState();
+    """)
+    drain(ctx)
+    check("a live run the page never stored is fetched from the server",
+          ctx.eval('(function(){ var h = store.findRun("p4"); return !!h && h.wfKey === "wf/c"'
+                   ' && !!h.run.nodes["1"] && h.run.samples.length === 1; })()')
+          and ctx.eval("state.liveRun") == "p4")
+
+
+t_live_run_catch_up()
 
 # ─────────────────────────────────────────────────────────────────────
 print("\n[6] crash report")

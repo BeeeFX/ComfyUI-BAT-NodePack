@@ -88,7 +88,7 @@ for _ in range(120):
     if get(f"/history/{pid_unarmed}"): break
     time.sleep(0.5)
 try:
-    get(f"/bat/profiler/run/{pid_unarmed}")
+    get(f"/bat/profiler/run/{pid_unarmed}?client_id=some-other-client")
     check("unarmed run produced no profile", False, "a profile was recorded")
 except urllib.error.HTTPError as e:
     check("unarmed run produced no profile", e.code == 404, f"HTTP {e.code}")
@@ -107,7 +107,7 @@ for _ in range(120):
     time.sleep(0.5)
 time.sleep(1.0)
 
-run = get(f"/bat/profiler/run/{pid}")
+run = get(f"/bat/profiler/run/{pid}?client_id={CID}")
 nodes = {n["class_type"]: n for n in run["nodes"]}
 print("    recorded:", json.dumps(
     {k: {"t": round(v["duration"], 4), "out": v["bytes_out"], "desc": v["desc_out"],
@@ -154,7 +154,7 @@ for _ in range(120):
     if get(f"/history/{pid2}"): break
     time.sleep(0.5)
 time.sleep(1.0)
-run2 = get(f"/bat/profiler/run/{pid2}")
+run2 = get(f"/bat/profiler/run/{pid2}?client_id={CID}")
 cached = [n for n in run2["nodes"] if n["cached"]]
 check("re-run marks every node cached", len(cached) == 5,
       f"cached={len(cached)} of {len(run2['nodes'])}: "
@@ -170,7 +170,7 @@ for _ in range(120):
     if get(f"/history/{pid3}"): break
     time.sleep(0.5)
 try:
-    get(f"/bat/profiler/run/{pid3}")
+    get(f"/bat/profiler/run/{pid3}?client_id={CID}")
     check("disarmed run not profiled", False, "still recording after disarm")
 except urllib.error.HTTPError as e:
     check("disarmed run not profiled", e.code == 404, f"HTTP {e.code}")
