@@ -34,3 +34,14 @@ export function constrainRotatedXY(x, y, w, h, angleDeg, W, H) {
     cy = bh <= H ? Math.min(Math.max(cy, bh / 2), H - bh / 2) : H / 2;
     return { x: roundHalfEven(cx - w / 2), y: roundHalfEven(cy - h / 2) };
 }
+
+// Slide an axis-aligned rect onto a W×H canvas the way bat_crop.py's
+// constrained path does: the origin moves so the rect fits, and only a rect
+// wider/taller than the canvas is narrowed. The editor used to SHRINK it
+// instead (x → min(x, W−1), w → W−x), so a template box run on a smaller
+// plate was rewritten into a 1-px sliver after the first run.
+export function constrainAxisRect(x, y, w, h, W, H) {
+    x = Math.max(0, Math.min(x, Math.max(0, W - w)));
+    y = Math.max(0, Math.min(y, Math.max(0, H - h)));
+    return { x, y, w: Math.max(1, Math.min(w, W - x)), h: Math.max(1, Math.min(h, H - y)) };
+}

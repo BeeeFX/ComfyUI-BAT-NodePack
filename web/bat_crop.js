@@ -19,7 +19,7 @@ import { app } from "../../scripts/app.js";
 import { addBatDOMWidget, clampNodeSize } from "./bat_node_layout.js";
 import { attachZoomControl } from "./bat_zoom_control.js";
 import { batTrack, batReplayLastExecution } from "./bat_lifecycle.js";
-import { constrainRotatedXY } from "./bat_crop_geom.js";
+import { constrainAxisRect, constrainRotatedXY } from "./bat_crop_geom.js";
 
 const NODE_TYPE = "Bat_Crop";
 
@@ -145,12 +145,10 @@ function makeEditor(node) {
             if (p.y !== get("crop_y")) set("crop_y", p.y);
             return;
         }
-        let x = get("crop_x") | 0, y = get("crop_y") | 0;
-        let w = get("crop_w") | 0, h = get("crop_h") | 0;
-        x = Math.max(0, Math.min(x, Math.max(0, state.imgW - 1)));
-        y = Math.max(0, Math.min(y, Math.max(0, state.imgH - 1)));
-        w = Math.max(1, Math.min(w, state.imgW - x));
-        h = Math.max(1, Math.min(h, state.imgH - y));
+        // Slide, as the render does (constrainAxisRect).
+        const { x, y, w, h } = constrainAxisRect(get("crop_x") | 0, get("crop_y") | 0,
+                                                 get("crop_w") | 0, get("crop_h") | 0,
+                                                 state.imgW, state.imgH);
         if (x !== get("crop_x")) set("crop_x", x);
         if (y !== get("crop_y")) set("crop_y", y);
         if (w !== get("crop_w")) set("crop_w", w);
