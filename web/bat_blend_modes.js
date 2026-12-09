@@ -24,6 +24,9 @@
  *  Exported so consumers share one value rather than each picking their own. */
 export const EPS = 1e-6;
 
+/** Smallest divisor `divide` uses (mirrors DIVIDE_FLOOR). */
+export const DIVIDE_FLOOR = 1e-3;
+
 export const LUM_R = 0.3, LUM_G = 0.59, LUM_B = 0.11;
 
 // ── separable: f(backdrop, source) per channel ───────────────────────────
@@ -72,7 +75,8 @@ export const SEPARABLE = {
     minus: (cb, cs) => cb - cs,
     // A black source gives white where there is backdrop and black where there
     // is none (Photoshop's answer) — not cb / EPS, which was a ~1e5 firefly.
-    divide: (cb, cs) => (Math.abs(cs) < EPS ? (cb > 0 ? 1 : 0) : cb / cs),
+    // Floored divisor, mirrors DIVIDE_FLOOR in bat_blend_modes.py.
+    divide: (cb, cs) => cb / Math.max(cs, DIVIDE_FLOOR),
 };
 
 // ── non-separable: whole-pixel colour operations ─────────────────────────
@@ -105,16 +109,18 @@ function clipColor(out) {
     //
     // Sequential, per the spec: l/n/x computed once, second correction applied
     // to the output of the first.
+    // k clamped to [0, 1]: the spec in the display range, no inversion past it
+    // (see _clip_color).
     if (n < 0) {
         const d = l - n;
-        const k = d > EPS ? l / d : 0;
+        const k = d > EPS ? Math.min(1, Math.max(0, l / d)) : 0;
         r = l + (r - l) * k;
         g = l + (g - l) * k;
         b = l + (b - l) * k;
     }
     if (x > 1) {
         const d = x - l;
-        const k = d > EPS ? (1 - l) / d : 0;
+        const k = d > EPS ? Math.min(1, Math.max(0, (1 - l) / d)) : 0;
         r = l + (r - l) * k;
         g = l + (g - l) * k;
         b = l + (b - l) * k;
