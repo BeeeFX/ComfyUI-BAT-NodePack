@@ -7,11 +7,14 @@ Checks for 🦇 Video Grid Split + 🦇 Video Grid Merge.
   do not divide evenly, for full and partial tile ranges.
 * Overlaps are feathered, not hard-cut; uniformly scaled tiles land on a
   scaled canvas.
+* Tiles a model cropped on one axis (an uneven "scale") warn, in the log and
+  on the node, and point at snap_to; a uniform scale doesn't.
 
 Run from the pack root:  python tests/verify_grid_merge.py
 """
 
 import importlib
+import logging
 import math
 import os
 import sys
@@ -207,6 +210,95 @@ def test_snap(gs, gm):
     check("a frame smaller than the snap keeps its own size", tuple(t.shape[1:3]) == (40, 40), t.shape)
 
 
+class _ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def test_crop_warning(gs, gm):
+    """Tiles a model cropped (216 -> 208 tall, snap off) read as an uneven scale:
+    the merge says so, loudly, and points at snap_to."""
+    print("\ncropped tiles")
+    import torch
+    import torch.nn.functional as F
+    split, merge = gs.VideoGridSplit(), gm.BatGridMerge()
+    img = torch.rand(1, 1080, 1920, 3)
+    tiles = split.split_video(img, 4, 5, 0.0, 0, -1)[0]          # 480x216 tiles
+    cropped = [t[:, :208] for t in tiles]                        # a VAE trimming to 16
+    handler = _ListHandler()
+    gm.logger.addHandler(handler)
+    try:
+        res = merge.merge(cropped, [4], [5], [0.0], [0], [-1], [0], [0], reference=[img])
+        ui_text = " ".join(res.get("ui", {}).get("bat_warning", [])) if isinstance(res, dict) else ""
+        out = res["result"][0] if isinstance(res, dict) else res[0]
+        logged = " ".join(handler.messages)
+        check("cropped tiles log a warning naming snap_to", "snap_to" in logged, repr(logged))
+        check("...and the node shows it (ui bat_warning)", "snap_to" in ui_text, f"returned a {type(res).__name__}")
+        check("...the merge still runs (1040 tall, as before)", tuple(out.shape[1:3]) == (1040, 1920),
+              tuple(out.shape))
+
+        handler.messages.clear()
+        up = [F.interpolate(t.permute(0, 3, 1, 2), scale_factor=2, mode="nearest").permute(0, 2, 3, 1)
+              for t in split.split_video(img[:, :270, :480], 4, 3, 0.25, 0, -1)[0]]
+        res = merge.merge(up, [4], [3], [0.25], [0], [-1], [0], [0], reference=[img[:, :270, :480]])
+        check("a uniform 2x scale does not warn", not handler.messages and isinstance(res, tuple),
+              repr(handler.messages))
+        tiles = split.split_video(img[:, :301, :397], 3, 3, 0.1, 0, -1)[0]
+        half = [F.interpolate(t.permute(0, 3, 1, 2), scale_factor=0.5, mode="bilinear").permute(0, 2, 3, 1)
+                for t in tiles]
+        merge.merge(half, [3], [3], [0.1], [0], [-1], [397], [301])
+        check("a uniform 0.5x scale of odd tiles (rounding) does not warn", not handler.messages,
+              repr(handler.messages))
+    finally:
+        gm.logger.removeHandler(handler)
+
+
+def test_warning_toast():
+    """web/bat_grid_merge.js turns the node's bat_warning into a toast."""
+    print("\nwarning toast (web/bat_grid_merge.js)")
+    try:
+        import quickjs
+    except ImportError:
+        print("  skip: quickjs is not installed")
+        return
+    import json
+    import re
+    src = open(os.path.join(PACK, "web", "bat_grid_merge.js"), encoding="utf-8").read()
+    src = re.sub(r"^import [\s\S]*?;\s*$", "", src, flags=re.M)
+    ctx = quickjs.Context()
+    ctx.eval("""
+        var ext, toasts = [], warns = [];
+        var console = { warn(t) { warns.push(t); } };
+        var app = { registerExtension(e) { ext = e; },
+                    extensionManager: { toast: { add(t) { toasts.push(t); } } } };
+    """)
+    ctx.eval(src)
+    ctx.eval("""
+        function Node() {} Node.prototype.onExecuted = function () { this.base = true; };
+        ext.beforeRegisterNodeDef(Node, { name: "Bat_GridMerge" });
+        var n = new Node(); n.id = 7; n.title = "🦇 Video Grid Merge";
+        n.onExecuted({ bat_warning: ["set snap_to to 16"] });
+        n.onExecuted({ images: [] });
+        var m = new Node(); m.id = 8; m.title = "plate merge";
+        m.onExecuted({ bat_warning: ["x"] });
+        function Other() {}
+        ext.beforeRegisterNodeDef(Other, { name: "Bat_VideoLoader" });
+    """)
+    toasts = json.loads(ctx.eval("JSON.stringify(toasts)"))
+    check("a warning becomes one warn toast per run that has one",
+          len(toasts) == 2 and toasts[0]["severity"] == "warn" and toasts[0]["detail"] == "set snap_to to 16",
+          str(toasts))
+    check("...titled with the node, and its own title when renamed",
+          toasts[0]["summary"] == "🦇 Video Grid Merge"
+          and toasts[1]["summary"] == "🦇 Video Grid Merge · plate merge", str(toasts))
+    check("...the node's own onExecuted still runs", ctx.eval("n.base === true"))
+    check("other node types are left alone", ctx.eval("Other.prototype.onExecuted === undefined"))
+
+
 def main():
     try:
         import torch  # noqa: F401
@@ -218,6 +310,8 @@ def main():
     test_round_trip(gs, gm)
     test_blend_and_scale(gs, gm)
     test_snap(gs, gm)
+    test_crop_warning(gs, gm)
+    test_warning_toast()
     print()
     if _failures:
         print(f"{len(_failures)} FAILED:")
