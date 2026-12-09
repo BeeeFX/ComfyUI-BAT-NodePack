@@ -478,9 +478,12 @@ class BatPose:
                 "output_resolution": ("INT", {"default": 0, "min": 0, "max": MAX_RESOLUTION, "step": 64,
                     "tooltip": "Short side of the output when match_input_size is off. "
                                "0 = the processing size (what comfyui_controlnet_aux returned)."}),
-                "auto_download": ("BOOLEAN", {"default": True, "tooltip":
-                    "Fetch the model's weights on first use (pinned + checksummed) into "
-                    "models/pose. Off = fail with instructions."}),
+                "auto_download": ("BOOLEAN", {"default": False, "tooltip":
+                    "Fetch the model's missing weights on first use (pinned + "
+                    "checksummed) into the shared pose model folder. Only when the "
+                    "studio allows downloads (BAT_ALLOW_DOWNLOADS=1, off by default) "
+                    "and never into the ComfyUI install. Otherwise the node stops "
+                    "and says which file to put where."}),
                 "preview_frame": ("INT", {"default": 0, "min": 0, "max": 99999, "tooltip":
                     "Which frame of the batch the live preview shows."}),
             },

@@ -482,6 +482,8 @@ def test_downloader():
     def serve(data):
         return lambda req, timeout=None: _Resp(data)
 
+    prev_env = os.environ.pop("BAT_ALLOW_DOWNLOADS", None)
+    os.environ["BAT_ALLOW_DOWNLOADS"] = "1"     # the fetch checks below
     try:
         with tempfile.TemporaryDirectory() as d:
             models.MODELS["z"] = {"path": "z/m.onnx", "url": "https://example.invalid/m.zip",
@@ -535,9 +537,30 @@ def test_downloader():
                 check("auto_download off gives manual instructions (zip: names the member)",
                       models.MODELS["rtmw"]["url"] in str(e) and "end2end.onnx" in str(e)
                       and models.MODELS["rtmw"]["path"] in str(e))
+            # Studio rule: off by default, never into the install.
+            del os.environ["BAT_ALLOW_DOWNLOADS"]
+            called = []
+            try:
+                models.ensure("rtmw", auto_download=True, dirs=[d],
+                              _urlopen=lambda *a, **k: called.append(1))
+                check("auto_download on, BAT_ALLOW_DOWNLOADS unset: stops", False)
+            except RuntimeError as e:
+                msg = str(e)
+                check("auto_download on, BAT_ALLOW_DOWNLOADS unset: stops, naming the variable, "
+                      "the URL and where the file goes",
+                      "BAT_ALLOW_DOWNLOADS" in msg and models.MODELS["rtmw"]["url"] in msg
+                      and models.MODELS["rtmw"]["path"] in msg, msg[:200])
+            check("...and nothing was fetched", not called)
+            bd = sys.modules["batpack.bat_downloads"]
+            inside = os.path.join(PACK, "models", "pose")
+            check("a folder inside the pack is never a download target",
+                  bd.safe_targets([inside, d]) == [d], str(bd.safe_targets([inside, d])))
     finally:
         models.MODELS.clear()
         models.MODELS.update(saved)
+        os.environ.pop("BAT_ALLOW_DOWNLOADS", None)
+        if prev_env is not None:
+            os.environ["BAT_ALLOW_DOWNLOADS"] = prev_env
 
     check("every model pinned by sha256", all(len(m["sha256"]) == 64 for m in models.MODELS.values()))
     check("every zip pinned by its own sha256",

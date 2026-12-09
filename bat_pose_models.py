@@ -32,6 +32,8 @@ import time
 import urllib.request
 import zipfile
 
+from .bat_downloads import downloads_allowed, refused, safe_targets
+
 logger = logging.getLogger("[Bat_Pose]")
 
 FOLDER = "pose"
@@ -157,7 +159,8 @@ def _target_dir(dirs):
 def manual_instructions(key, dirs=None):
     m = MODELS[key]
     dirs = search_dirs() if dirs is None else dirs
-    where = dirs[0] if dirs else "models/pose"
+    safe = safe_targets(dirs)
+    where = (safe or dirs or ["models/pose"])[0]
     if "zip_sha256" in m:
         how = (f"Download it by hand instead:\n"
                f"  {m['url']}\n"
@@ -190,14 +193,19 @@ def ensure(key, auto_download=True, dirs=None, _urlopen=None):
             f"🦇 Pose: the weights for this model are not installed and "
             f"auto_download is off.\n" + manual_instructions(key, dirs))
 
+    if not downloads_allowed():
+        raise RuntimeError(refused("🦇 Pose", "the weights for this model aren't installed") + manual_instructions(key, dirs))
+
     with _DOWNLOAD_LOCK:
         found = find(key, dirs)          # another thread may have finished
         if found:
             return found
-        target = _target_dir(dirs)
+        # Never into the ComfyUI install or this pack (bat_downloads).
+        target = _target_dir(safe_targets(dirs))
         if target is None:
             raise RuntimeError(
-                "🦇 Pose: no writable models/pose folder to download into.\n"
+                "🦇 Pose: no writable 'pose' model folder outside the ComfyUI "
+                "install to download into.\n"
                 + manual_instructions(key, dirs))
         return _download(key, target, _urlopen or urllib.request.urlopen)
 
