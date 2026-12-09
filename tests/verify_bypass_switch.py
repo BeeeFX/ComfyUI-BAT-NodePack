@@ -872,6 +872,30 @@ def test_capture_flow():
     check("a selection of only Bypass Switches is refused", got == [0, True],
           f"got {got}")
 
+    # Nodes picked inside an open subgraph: their ids belong to that graph. A
+    # root node with the same id used to be captured (and later bypassed).
+    got = jrun(ctx, """
+        const g = makeGraph();
+        const sub = makeGraph();
+        const sw = makeSwitch(g, 1);
+        const rootTen = addNode(g, 10, 0);
+        const innerTen = addNode(sub, 10, 0);
+        buildWidgets(sw, true);
+        sw.widgets.find(w => w.name === "bsw_add").callback();
+        select([innerTen]);
+        pressKey("Enter");
+        const stillSelecting = globalThis.__winKeys.length === 1;
+        // If a naming dialog opened (the old behaviour), go through with it:
+        // that is what an artist would do, and it shows what got captured.
+        const last = document.body.children[document.body.children.length - 1];
+        if (last && last.className === "bat-bsw-overlay") click(last, "Add toggle");
+        else pressKey("Escape");
+        const st = readState(sw);
+        return [st.presets.length, stillSelecting, st.presets.length ? st.presets[0].nodes : []];
+    """)
+    check("nodes from another graph (an open subgraph) are refused, not mapped onto "
+          "root nodes with the same id", got == [0, True, []], f"got {got}")
+
 
 def test_edit_dialog():
     """Rename, reorder, group, delete, clean up, Save and Cancel."""

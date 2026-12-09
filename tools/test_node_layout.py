@@ -203,6 +203,7 @@ def main():
           json.loads(ctx.eval("JSON.stringify([w9.serialize, w9.options.serialize])")), [False, False])
 
     test_dom_widget_serialisation()
+    test_ref_aligner_typed_values()
 
     failed = CHECKS.count(False)
     print(f"\n{len(CHECKS) - failed}/{len(CHECKS)} checks passed")
@@ -409,6 +410,8 @@ function __mkNode(def) {
 // LGraphNode.configure's widget half (frontend 1.55): positional restore over
 // the widgets whose `serialize` is not false, then onConfigure.
 function __baseConfigure(node, info) {
+  // LGraphNode.configure copies the saved properties onto the node first.
+  if (info.properties) for (var p in info.properties) node.properties[p] = info.properties[p];
   var vals = info.widgets_values || [], i = 0;
   for (var k = 0; k < node.widgets.length; k++) {
     var w = node.widgets[k];
@@ -524,6 +527,29 @@ def values(ctx):
 def widget_value(ctx, name):
     return json.loads(ctx.eval(
         f"JSON.stringify((__n.widgets.find(function(w){{ return w.name === {json.dumps(name)}; }}) || {{}}).value)"))
+
+
+def test_ref_aligner_typed_values():
+    """A transform TYPED into Ref Aligner is the artist's, like a drag. Only a
+    drag used to count, so values typed before the first run (no picture to
+    drag yet) were auto-fitted away when the images arrived; and a saved
+    alignment equal to the defaults was auto-fitted over on reload."""
+    print("\nRef Aligner keeps typed transforms")
+    defs = python_node_defs()
+    if defs is None or "Bat_RefAligner" not in defs:
+        print("skip  (Bat_RefAligner not importable here)")
+        return
+    ctx = editor_context("bat_ref_aligner.js")
+    load_node(ctx, defs, "Bat_RefAligner")
+    check("fresh node: not marked", ctx.eval("!!__n._userTransformed"), False)
+    ctx.eval("(function(){ var w = __n.widgets.find(function(w){ return w.name === 'scale'; });"
+             " w.value = 0.5; w.callback(0.5); })();")
+    check("typing scale marks the transform as the artist's", ctx.eval("!!__n._userTransformed"), True)
+    check("...and it is saved in the node's properties",
+          ctx.eval("!!(__n.properties && __n.properties.bat_user_transformed)"), True)
+    load_node(ctx, defs, "Bat_RefAligner", {"properties": {"bat_user_transformed": True}})
+    check("a reloaded node with the flag (values at defaults) stays the artist's",
+          ctx.eval("!!__n._userTransformed"), True)
 
 
 def test_dom_widget_serialisation():

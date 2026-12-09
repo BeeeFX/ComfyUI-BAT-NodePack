@@ -1275,6 +1275,11 @@ class BatHDRTonalComposite:
         # single-frame plate was broadcast to different frame counts) run as
         # one group, so the plate-side work is done once for all of them.
         groups = {}
+        # An empty version's outputs repeat version 1 (see `spare` below), so
+        # version 1 must build whatever those slots ask for. Counting only its
+        # own slots 0/1 pruned it to a 1x1 stub, and a saver wired to an empty
+        # version's output wrote a 1x1 black image with no error.
+        spare_slots = [i for i, (_n, img) in enumerate(versions) if img is None]
         for i, (name, img) in enumerate(versions):
             if img is None:
                 continue
@@ -1284,10 +1289,10 @@ class BatHDRTonalComposite:
                 # Name the offending input: with eight of them, "resolution
                 # mismatch" on its own is not enough to find the bad wire.
                 raise ValueError(f"{name}: {exc}") from None
-            slot = i * 2
+            slots = [i] + (spare_slots if i == 0 else [])
             groups.setdefault(int(pl.shape[0]), []).append(
-                (i, pl, hd, (used is None or slot in used,
-                             used is None or (slot + 1) in used)))
+                (i, pl, hd, (used is None or any(2 * j in used for j in slots),
+                             used is None or any(2 * j + 1 in used for j in slots))))
         for members in groups.values():
             done = self._run_many(
                 members[0][1], [hd for _i, _pl, hd, _w in members], p,

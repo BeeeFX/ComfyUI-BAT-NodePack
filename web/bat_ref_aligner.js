@@ -20,6 +20,13 @@ const NODE_TYPE = "Bat_RefAligner";
 const HANDLE_R = 7;
 const HIT_R = 12;
 
+/** The transform is the artist's from now on: no auto-fit over it. Kept in
+ *  node.properties so it survives save and reload. */
+function markUserTransformed(node) {
+    node._userTransformed = true;
+    if (node.properties) node.properties.bat_user_transformed = true;
+}
+
 function makeEditor(node) {
     const root = document.createElement("div");
     root.style.cssText = "position:relative;width:100%;height:100%;background:#0a0a0a;border:1px solid #2a2a2a;border-radius:4px;overflow:hidden;";
@@ -216,7 +223,7 @@ function makeEditor(node) {
         if (!mode) return;
         e.preventDefault();
         try { canvas.setPointerCapture(e.pointerId); } catch {}
-        node._userTransformed = true;
+        markUserTransformed(node);
         // baseline values for the drag
         const base = {
             tx: get("translate_x"), ty: get("translate_y"),
@@ -274,10 +281,17 @@ function makeEditor(node) {
         if (node._userTransformed) return;
         if (!state.plateW || !state.refW) return;
         const fit = Math.min(state.plateW / state.refW, state.plateH / state.refH) * 0.9;
-        set("scale", +fit.toFixed(4));
-        set("translate_x", 0);
-        set("translate_y", 0);
-        set("rotation", 0);
+        // set() fires the widget callbacks, which mark a typed value as the
+        // artist's; the fit's own writes must not count as one.
+        node._batAutoFitting = true;
+        try {
+            set("scale", +fit.toFixed(4));
+            set("translate_x", 0);
+            set("translate_y", 0);
+            set("rotation", 0);
+        } finally {
+            node._batAutoFitting = false;
+        }
     }
 
     node._batRefIngest = ingest;
@@ -324,6 +338,11 @@ app.registerExtension({
                     const orig = w.callback;
                     w.callback = function (v, ...rest) {
                         try { orig?.call(this, v, ...rest); } catch (e) { console.error("[BAT] a widget callback threw:", e); }
+                        // A typed value is the artist's, like a drag. Only a
+                        // drag used to count, so a scale/translate typed before
+                        // the first run (no picture to drag yet) was auto-fitted
+                        // away when the run's images arrived.
+                        if (!self._batAutoFitting) markUserTransformed(self);
                         self._batRef?.render();
                     };
                 }
@@ -340,6 +359,9 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function (info) {
             const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
             const defaults = { translate_x: 0, translate_y: 0, scale: 1.0, rotation: 0.0 };
+            // The saved flag covers an alignment that happens to equal the
+            // defaults (it used to be auto-fitted over on reload).
+            if (this.properties?.bat_user_transformed) this._userTransformed = true;
             for (const [name, def] of Object.entries(defaults)) {
                 const w = this.widgets?.find(x => x.name === name);
                 if (w && w.value !== def) { this._userTransformed = true; break; }

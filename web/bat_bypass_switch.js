@@ -827,13 +827,19 @@ function partitionSelection(node, items) {
     const nodes = [];
     const groups = [];
     let skippedSwitches = 0;
+    let otherGraph = 0;
     for (const it of items || []) {
+        // Only the switch's own graph. Targets are saved by id and node ids
+        // are per graph, so a node picked inside an open subgraph was resolved
+        // in the switch's graph instead: the root node that happens to share
+        // its id got bypassed, with a count that looked right.
+        if (it?.graph && node?.graph && it.graph !== node.graph) { otherGraph += 1; continue; }
         if (isGroupItem(it)) { groups.push(it); continue; }
         if (!isNodeItem(it)) continue;
         if (it === node || it.type === NODE_TYPE) { skippedSwitches += 1; continue; }
         nodes.push(it);
     }
-    return { nodes, groups, skippedSwitches };
+    return { nodes, groups, skippedSwitches, otherGraph };
 }
 
 /** How many distinct nodes a captured selection actually covers. */
@@ -968,13 +974,16 @@ function confirmSelection() {
     const s = _session;
     if (!s) return;
     const items = [...(app.canvas?.selectedItems || [])];
-    const { nodes, groups, skippedSwitches } = partitionSelection(s.node, items);
+    const { nodes, groups, skippedSwitches, otherGraph } = partitionSelection(s.node, items);
     if (effectiveNodeCount(s.node, nodes, groups) === 0) {
         // Staying in the session beats silently creating an empty toggle. To
         // clear a toggle's targets, delete the toggle.
         updateBannerCount();
         if (s.countEl) {
-            s.countEl.textContent = skippedSwitches
+            s.countEl.textContent = otherGraph
+                ? "Those are inside another graph. Select the subgraph node itself, "
+                  + "in the graph this switch is in."
+                : skippedSwitches
                 ? "Only Bypass Switches selected — those can't be bypassed."
                 : "Select at least one node or backdrop, then press Enter.";
             s.countEl.classList.add("bat-bsw-empty");
