@@ -880,8 +880,11 @@ def _plate_terms(plate: torch.Tensor, p: dict) -> dict:
     return t
 
 
-def _composite_merge(t: dict, hdr: torch.Tensor, k: float, p: dict) -> torch.Tensor:
-    """The HDR-dependent half of `_composite_chunk`, over `_plate_terms` `t`."""
+def _composite_merge(t: dict, hdr: torch.Tensor, k, p: dict) -> torch.Tensor:
+    """The HDR-dependent half of `_composite_chunk`, over `_plate_terms` `t`.
+
+    `k` is a float (whole batch, or no match) or a (B,1,1,1) tensor with one
+    exposure ratio per frame of the chunk (match_scope = per_frame)."""
     plate_lin, y_src, w, a_tone = t["plate_lin"], t["y_src"], t["w"], t["a_tone"]
     hdr_m = (hdr * k).clamp(min=0.0)
     y_hdr = _luminance(hdr_m)
@@ -1445,7 +1448,11 @@ class BatHDRTonalComposite:
             t = _plate_terms(plate[s:e].to(dev).float(), p)
             if auto_match_mids and match_scope != "whole_batch":
                 m = _mid_mask(t["y_key"], lo, hi)
-                num = float((t["y_src"] * m).sum())
+                # One sum PER FRAME, not per chunk. Summing over the chunk
+                # made "per_frame" mean "per however many frames fit in
+                # _CHUNK_BYTES" — one at 1080p, seven at 768x512 — so the
+                # same clip matched differently at different resolutions.
+                num = (t["y_src"] * m).flatten(1).sum(1)
 
             for v, hdr in enumerate(hdrs):
                 hd = _sanitise_hdr(hdr[s:e].to(dev))
@@ -1454,7 +1461,9 @@ class BatHDRTonalComposite:
                 elif match_scope == "whole_batch":
                     k = k_batch[v]
                 else:
-                    k = self._ratio(num, float((_luminance(hd) * m).sum()))
+                    # (B,1,1,1): each frame scaled by its own ratio.
+                    k = self._ratio_per_frame(
+                        num, (_luminance(hd) * m).flatten(1).sum(1))
 
                 merged = _composite_merge(t, hd, k, p)
                 out, lin = outs[v]
@@ -1483,6 +1492,15 @@ class BatHDRTonalComposite:
         if not math.isfinite(num) or not math.isfinite(den) or den <= _EPS or num <= 0.0:
             return 1.0
         return float(min(max(num / den, _K_MIN), _K_MAX))
+
+    @staticmethod
+    def _ratio_per_frame(num: torch.Tensor, den: torch.Tensor) -> torch.Tensor:
+        """`_ratio` for each frame at once: (B,) sums -> (B,1,1,1) ratios,
+        same degenerate cases falling back to 1, same clamp. Kept as a
+        tensor so the frames never leave the device one by one."""
+        ok = torch.isfinite(num) & torch.isfinite(den) & (den > _EPS) & (num > 0.0)
+        k = (num / torch.where(ok, den, torch.ones_like(den))).clamp(_K_MIN, _K_MAX)
+        return torch.where(ok, k, torch.ones_like(k)).reshape(-1, 1, 1, 1)
 
     @staticmethod
     def _align(plate: torch.Tensor, hdr: torch.Tensor):

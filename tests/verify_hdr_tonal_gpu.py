@@ -106,6 +106,35 @@ def main():
     check("out of GPU memory: redone on the CPU, same result",
           seen[-1] == "cpu" and all(torch.equal(a, b) for a, b in zip(cpu[:2], fell[:2])), str(seen))
 
+    print("\nmatch_scope = per_frame is per FRAME, whatever the chunk size")
+    # Four frames whose HDR sits at four different exposures, so each needs
+    # its own match ratio. Each frame composited on its own is the reference:
+    # a one-frame clip cannot be chunked, so its k is that frame's k.
+    g = torch.Generator().manual_seed(11)
+    pf_plate = torch.rand(4, 48, 64, 3, generator=g)
+    gains = torch.tensor([0.25, 1.0, 4.0, 16.0]).reshape(4, 1, 1, 1)
+    pf_hdr = pf_plate ** 2.2 * gains * (1.0 + 2.0 * torch.rand(4, 48, 64, 3, generator=g))
+    hdr._compute_device = lambda: torch.device("cpu")
+    saved = hdr._CHUNK_BYTES
+    try:
+        alone = [node.composite(pf_plate[i:i + 1], pf_hdr[i:i + 1],
+                                match_scope="per_frame",
+                                preview_resolution="256")["result"][1]
+                 for i in range(4)]
+        ref = torch.cat(alone)
+        res = {}
+        for label, cb in (("one frame per chunk", 1), ("whole clip in one chunk", 1 << 30)):
+            hdr._CHUNK_BYTES = cb
+            res[label] = node.composite(pf_plate, pf_hdr, match_scope="per_frame",
+                                        preview_resolution="256")["result"][1]
+    finally:
+        hdr._CHUNK_BYTES = saved
+        hdr._compute_device = real_dev
+    for label, lin in res.items():
+        d = float(((lin - ref).abs() / ref.abs().clamp(min=1e-3)).max())
+        check(f"per_frame, {label}: each frame == that frame alone (rel < 1e-5)",
+              d < 1e-5, f"max rel diff {d:.3e}")
+
     if not torch.cuda.is_available():
         print("  skip  GPU parity (no CUDA here)")
     else:
