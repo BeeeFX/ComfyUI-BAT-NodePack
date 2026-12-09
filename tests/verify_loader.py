@@ -287,6 +287,105 @@ def test_exr(root, node):
           (tuple(mask.shape), float(mask.abs().max())), ((1, H, W), 0.0))
 
 
+def write_multipart(path, parts):
+    """[(part name, channel names)] as one multi-part EXR. Channel c of part i
+    holds 10*i + c everywhere, so every value says where it came from."""
+    specs = []
+    for name, chans in parts:
+        spec = oiio.ImageSpec(W, H, len(chans), "float")
+        spec.channelnames = chans
+        spec.attribute("name", name)
+        specs.append(spec)
+    out = oiio.ImageOutput.create(path)
+    out.open(path, specs)
+    for i, spec in enumerate(specs):
+        if i:
+            out.open(path, spec, "AppendSubimage")
+        data = np.zeros((H, W, spec.nchannels), dtype=np.float32)
+        for c in range(spec.nchannels):
+            data[:, :, c] = 10 * i + c
+        out.write_image(data)
+    out.close()
+
+
+def test_exr_multipart(root, node):
+    print("\na multi-part EXR (Nuke's one layer per part)")
+    if not HAVE_OIIO:
+        print("  .... skipped (no OpenImageIO)")
+        return
+    p = f"{root}/multipart.exr"
+    write_multipart(p, [("rgba", ["R", "G", "B", "A"]),
+                        ("motion", ["motion.u", "motion.v"]),
+                        ("lights", ["diffuse.R", "diffuse.G", "diffuse.B",
+                                    "spec.R", "spec.G", "spec.B"]),
+                        ("extra", ["R", "G", "B", "A"])])
+    images, mask, audio, layers, lnames, crypto, meta, rp, fps, _first = load(node, p)
+    check("part 0 is still the plate", [float(images[0, 0, 0, c]) for c in range(3)],
+          [0.0, 1.0, 2.0])
+
+    def chans(name, n):
+        t = layers.get(name)
+        if t is None:
+            return None
+        return [float(t[0, 0, 0, c]) if t.dim() == 4 else float(t[0, 0, 0])
+                for c in range(n if t.dim() == 4 else 1)]
+    check("a 2-channel part (motion u/v) is a layer, u and v by name",
+          chans("motion", 2), [10.0, 11.0])
+    check("a part holding two layers: diffuse by name", chans("diffuse", 3),
+          [20.0, 21.0, 22.0])
+    check("...and spec by name, not diffuse's alpha", chans("spec", 3),
+          [23.0, 24.0, 25.0])
+    check("a part with bare R,G,B,A is still a layer named after the part",
+          (chans("extra", 3), chans("extra_alpha", 1)), ([30.0, 31.0, 32.0], [33.0]))
+
+    os.makedirs(f"{root}/mpseq")
+    for f in (1001, 1002):
+        write_multipart(f"{root}/mpseq/mp_{f}.exr",
+                        [("rgba", ["R", "G", "B", "A"]),
+                         ("motion", ["motion.u", "motion.v"])])
+    seq_layers = load(node, f"{root}/mpseq/mp_####.exr")[3]
+    check("...and batched across a sequence",
+          tuple(seq_layers["motion"].shape) if "motion" in seq_layers else None,
+          (2, H, W, 3))
+
+
+def test_exr_manifest_metadata(root, node):
+    print("\nan EXR sequence with a big cryptomatte manifest")
+    if not HAVE_OIIO:
+        print("  .... skipped (no OpenImageIO)")
+        return
+    # ~150 KB of manifest, identical on every frame, as a real render's is.
+    manifest = {f"prop_{i:05d}": f"{0x40000000 + i * 977:08x}" for i in range(6000)}
+    manifest["car"] = "3f800000"                  # id 1.0
+    mjson = json.dumps(manifest)
+    os.makedirs(f"{root}/crypto")
+    names = ["R", "G", "B", "A", "CryptoObject00.R", "CryptoObject00.G",
+             "CryptoObject00.B", "CryptoObject00.A"]
+    for f in (1001, 1002, 1003):
+        spec = oiio.ImageSpec(W, H, len(names), "float")
+        spec.channelnames = names
+        spec.attribute("cryptomatte/abc1234/name", "CryptoObject")
+        spec.attribute("cryptomatte/abc1234/manifest", mjson)
+        data = np.zeros((H, W, len(names)), dtype=np.float32)
+        data[:, :, 0] = f / 10000.0
+        data[2:8, 2:8, 4] = 1.0                   # the car's id ...
+        data[2:8, 2:8, 5] = 1.0                   # ... fully covering it
+        out = oiio.ImageOutput.create(f"{root}/crypto/c_{f}.exr")
+        out.open(f"{root}/crypto/c_{f}.exr", spec)
+        out.write_image(data)
+        out.close()
+    res = load(node, f"{root}/crypto/c_####.exr")
+    crypto, meta = res[5], res[6]
+    note("metadata size", f"{len(meta)} bytes for 3 frames, manifest {len(mjson)} bytes")
+    check("the manifest is in the metadata once, not once per frame",
+          len(meta) < 1.5 * len(mjson), True)
+    check("...and the output is still valid JSON", isinstance(json.loads(meta), (dict, list)), True)
+    matte = batpack.NODE_CLASS_MAPPINGS["Bat_CryptomatteMatte"]()
+    _, mk = matte.get_matte(crypto, "CryptoObject00", names="car", metadata=meta)
+    check("🦇 Cryptomatte Matte still resolves names from it",
+          (tuple(mk.shape), float(mk[2, 4, 4]), float(mk[2, 0, 0])), ((3, H, W), 1.0, 0.0))
+
+
 def test_exr_sequence(root, node):
     print("\nan EXR sequence")
     if not HAVE_OIIO:
@@ -303,7 +402,12 @@ def test_exr_sequence(root, node):
     check("depth carries its per-frame value",
           [round(float(layers["depth"][i, 0, 0])) for i in range(6)],
           [10, 11, 12, 13, 14, 15])
-    check("metadata is one entry per frame", len(json.loads(meta)), 6)
+    folded = json.loads(meta)
+    check("metadata has an entry per frame", len(folded.get("per_frame", [])), 6)
+    frame_header = sys.modules["batpack.bat_exr"].frame_header
+    check("...each frame's header rebuilds with its own file path",
+          [os.path.basename(frame_header(folded, i)["file_path"]) for i in range(6)],
+          [f"render_{f}.exr" for f in range(1001, 1007)])
     check("the batched mask is 1-alpha too (A was 0.5)",
           (tuple(mask.shape), round(float(mask.mean()), 4)), ((6, H, W), 0.5))
 
@@ -610,7 +714,7 @@ def test_missing_frames(root, node):
         _sh.copy(f"{root}/fps_exr/r_1002.exr", f"{root}/fps_exr/r_1004.exr")
         res = load(node, f"{root}/fps_exr/r_####.exr", missing_frames="hold")
         check("EXR path: hold fills 1003, so 1001-1004 is 4 frames",
-              (tuple(res[0].shape)[0], res[9], len(json.loads(res[6]))), (4, 1001, 4))
+              (tuple(res[0].shape)[0], res[9], len(json.loads(res[6])["per_frame"])), (4, 1001, 4))
     else:
         print("  ..   no OpenImageIO: the EXR header fps checks skip")
 
@@ -806,6 +910,8 @@ def main():
         test_png_sequence(root, node)
         test_folder(root, node)
         test_exr(root, node)
+        test_exr_multipart(root, node)
+        test_exr_manifest_metadata(root, node)
         test_exr_sequence(root, node)
         test_exr_folder(root, node)
         test_overscan(root, node)

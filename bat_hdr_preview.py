@@ -25,11 +25,19 @@ Three deliberate choices:
   inspecting it for bit depth want the opposite trade and can pass
   ``sample="area"``; Bat_HDRTonalComposite does, because it composites from
   the tile directly and an aliased tile just looks broken.
-* **Range-normalised, not clamped.** Values are mapped through the frame's own
-  [lo, hi] rather than clamped to [0,1], so scene-referred data above white
-  survives to the viewer instead of being flattened before it leaves Python.
-  Normalising cannot invent or destroy levels: an 8-bit source still lands on
-  256 distinct codes, so the banding test stays honest.
+* **Log-encoded, not clamped.** Values go through a signed log2 curve and
+  are then spread over the frame's own [lo, hi] in that domain, rather than
+  clamped to [0,1], so scene-referred data above white (and below 0) survives
+  to the viewer instead of being flattened before it leaves Python. The tiles
+  used to be spaced LINEARLY between lo and hi, which spends codes evenly in
+  absolute terms: one firefly at 200 left everything under ~0.013 linear with
+  a handful of codes, and every live canvas showed banded or black shadows
+  the render did not have. In log2 each code is the same fraction of a stop
+  at any level (about 1e-4 relative across the 24 stops under the peak), so
+  shadows keep their precision whatever the highlights do. It still cannot
+  invent or merge levels: adjacent 8-bit codes are at least 1/254 apart in
+  relative terms, ~15x a tile code, so an 8-bit source still lands on 256
+  distinct codes and the banding test stays honest.
 * **Small.** 256px max on the long edge by default, so the extra payload is
   tens to a few hundred KB after zlib rather than the megabytes a
   full-resolution float buffer would push through the UI channel on every
@@ -50,6 +58,23 @@ logger = logging.getLogger("[Bat_HDRPreview]")
 # not visible through is an averaging downscale, which is why the size cap is
 # cheap but the sampling method is not negotiable.
 HDR_MAX_DIM = 256
+
+# Tile format. Absent / 1 = uint16 spaced linearly between lo and hi (what
+# every tile was before format 2, and what a cached payload from an older
+# run still holds). 2 = "slog2": see `_slog2`. web/bat_hdr_preview.js decodes
+# both and must change together with this.
+TILE_VERSION = 2
+# Where the log curve turns linear, in stops under the tile's peak magnitude.
+# Values that far down are below any display and any exposure slider; 24
+# stops keeps a 200 firefly's tile precise down to ~1e-5.
+_SLOG2_STOPS = 24
+
+
+def _slog2(a: np.ndarray, floor: float) -> np.ndarray:
+    """Signed log2: sign(a) * log2(1 + |a| / floor). Odd and monotonic, so
+    negatives survive, 0 maps to 0, and it is linear (not singular) under
+    `floor`. Decoded as sign(y) * floor * (2^|y| - 1)."""
+    return np.sign(a) * np.log2(1.0 + np.abs(a) / floor)
 
 
 def _point_sample(arr: np.ndarray, max_dim: int) -> np.ndarray:
@@ -142,8 +167,10 @@ def _decimate_on_device(t, max_dim: int, sample: str):
 def hdr_tile(frame, max_dim: int = HDR_MAX_DIM, sample: str = "point"):
     """Pack one (H, W, C>=3) float frame into the JS-side preview payload.
 
-    Returns a dict of {data, w, h, lo, hi} — `data` being base64'd zlib'd
-    little-endian uint16, RGB interleaved — or None if anything goes wrong.
+    Returns a dict of {data, w, h, lo, hi, v, enc, floor, ylo, yhi} —
+    `data` being base64'd zlib'd little-endian uint16, RGB interleaved, each
+    code spaced evenly between ylo and yhi in `_slog2` with that floor; lo /
+    hi are the frame's real min / max — or None if anything goes wrong.
     A preview is never worth failing an artist's run over, so every failure
     path here degrades to the existing 8-bit JPEG rather than raising.
 
@@ -173,7 +200,17 @@ def hdr_tile(frame, max_dim: int = HDR_MAX_DIM, sample: str = "point"):
         if not np.isfinite(lo) or not np.isfinite(hi) or (hi - lo) < 1e-9:
             hi = lo + 1.0
 
-        quantised = np.clip((arr - lo) / (hi - lo) * 65535.0 + 0.5, 0, 65535)
+        # float64 for the curve: float32's log2 would cost the shadows the
+        # precision this encoding exists to keep. The tile is small.
+        a = np.nan_to_num(arr.astype(np.float64), nan=0.0, posinf=hi, neginf=lo)
+        peak = max(abs(lo), abs(hi))
+        floor = peak * 2.0 ** -_SLOG2_STOPS if peak > 0.0 else 1.0
+        y = _slog2(a, floor)
+        ylo = float(y.min())
+        yhi = float(y.max())
+        if (yhi - ylo) < 1e-12:
+            yhi = ylo + 1.0
+        quantised = np.clip((y - ylo) / (yhi - ylo) * 65535.0 + 0.5, 0, 65535)
         packed = quantised.astype("<u2").tobytes()
         # Level 6 is the knee of the curve here: smooth CG frames compress to
         # a fraction of the raw size, and pushing to 9 costs noticeably more
@@ -185,6 +222,11 @@ def hdr_tile(frame, max_dim: int = HDR_MAX_DIM, sample: str = "point"):
             "h": int(arr.shape[0]),
             "lo": lo,
             "hi": hi,
+            "v": TILE_VERSION,
+            "enc": "slog2",
+            "floor": floor,
+            "ylo": ylo,
+            "yhi": yhi,
         }
     except Exception as exc:  # pragma: no cover - preview must never break a run
         logger.warning("high-precision preview tile failed, falling back to JPEG: %s", exc)

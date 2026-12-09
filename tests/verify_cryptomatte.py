@@ -34,10 +34,108 @@ def load():
     srv = types.ModuleType("server")
     srv.PromptServer = types.SimpleNamespace(instance=None)
     sys.modules.setdefault("server", srv)
-    spec = importlib.util.spec_from_file_location("bat_exr_layers", os.path.join(PACK, "bat_exr_layers.py"))
+    # As a package member, so its `from . import bat_interrupt` resolves.
+    if "cryptopkg" not in sys.modules:
+        pkg = types.ModuleType("cryptopkg")
+        pkg.__path__ = [PACK]
+        sys.modules["cryptopkg"] = pkg
+    spec = importlib.util.spec_from_file_location(
+        "cryptopkg.bat_exr_layers", os.path.join(PACK, "bat_exr_layers.py"))
     mod = importlib.util.module_from_spec(spec)
+    sys.modules["cryptopkg.bat_exr_layers"] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def f32(hexid):
+    return struct.unpack(">f", bytes.fromhex(hexid))[0]
+
+
+def old_matte(pairs, target_ids, frames, h, w):
+    """The pre-isin loop, kept as the reference for distinct ids."""
+    mask = torch.zeros((frames, h, w), dtype=torch.float32)
+    for f in range(frames):
+        for tid in target_ids:
+            tol = 1e-5 * abs(tid)
+            for ids, cov in pairs:
+                mask[f].addcmul_(cov[f], (ids[f] - tid).abs_().le_(tol))
+    return mask.clamp_(0.0, 1.0)
+
+
+def test_many_ids_and_cancel(m, node):
+    print("\nmany ids: exact matching, same matte, cancellable")
+    # Two objects one float32 ulp apart — a real hash collision distance, and
+    # well inside the old 1e-5 relative tolerance.
+    near = {"lamp": "3f800000", "lamp_shade": "3f800001"}
+    rank = torch.zeros(2, 8, 8, 4)
+    rank[:, :, :4, 0] = f32(near["lamp"])
+    rank[:, :, 4:, 0] = f32(near["lamp_shade"])
+    rank[..., 1] = 1.0
+    meta = json.dumps({"subimages": [{"extra_attributes": {
+        "cryptomatte/n1/name": "CryptoObject",
+        "cryptomatte/n1/manifest": json.dumps(near)}}]})
+    _, mk = node.get_matte({"CryptoObject00": rank}, "CryptoObject00",
+                           names="lamp", metadata=meta)
+    check("ids one ulp apart are not merged ('lamp' leaves 'lamp_shade' out)",
+          float(mk[:, :, :4].min()) == 1.0 and float(mk[:, :, 4:].max()) == 0.0,
+          f"lamp_shade coverage picked up: {float(mk[:, :, 4:].max())}")
+
+    # 300 objects with random hashes across two ranks (four id/coverage
+    # pairs); a wildcard picks about a third of them.
+    g = torch.Generator().manual_seed(7)
+    hexes, seen = {}, []
+    while len(hexes) < 300:
+        exp = int(torch.randint(1, 254, (1,), generator=g))
+        mant = int(torch.randint(0, 1 << 23, (1,), generator=g))
+        hx = f"{(exp << 23) | mant:08x}"
+        v = f32(hx)
+        if any(abs(v - o) <= 1e-4 * abs(o) for o in seen):
+            continue                 # keep them distinct for the old reference
+        seen.append(v)
+        hexes[f"obj_{len(hexes):03d}"] = hx
+    ids = torch.tensor(seen, dtype=torch.float32)
+    fr, hh, ww = 3, 40, 48
+    ranks = {}
+    for r in ("CryptoObject00", "CryptoObject01"):
+        t = torch.zeros(fr, hh, ww, 4)
+        for c in (0, 2):
+            t[..., c] = ids[torch.randint(0, 300, (fr, hh, ww), generator=g)]
+            t[..., c + 1] = torch.rand(fr, hh, ww, generator=g) * 0.5
+        ranks[r] = t
+    meta = json.dumps({"subimages": [{"extra_attributes": {
+        "cryptomatte/m1/name": "CryptoObject",
+        "cryptomatte/m1/manifest": json.dumps(hexes)}}]})
+    _, got = node.get_matte(ranks, "CryptoObject00", names="obj_1*", metadata=meta)
+    want_ids = {f32(v) for k, v in hexes.items() if k.startswith("obj_1")}
+    pairs = node._rank_group(ranks, "CryptoObject00", hh, ww)
+    ref = old_matte(pairs, want_ids, fr, hh, ww)
+    d = float((got - ref).abs().max())
+    check("a wildcard over 100 of 300 distinct ids == the old per-id loop",
+          d < 1e-6 and float(ref.sum()) > 0.0, f"max diff {d:.3e}")
+
+    class Cancelled(Exception):
+        pass
+
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        raise Cancelled()
+
+    intr = getattr(m, "_interrupt", None)
+    if intr is None:
+        check("the per-frame loop checks for Cancel", False, "no _interrupt in the module")
+        return
+    saved = intr.check
+    intr.check = cancel
+    try:
+        node.get_matte(ranks, "CryptoObject00", names="obj_1*", metadata=meta)
+        raised = False
+    except Cancelled:
+        raised = True
+    finally:
+        intr.check = saved
+    check("the per-frame loop checks for Cancel (and it propagates)", raised and calls)
 
 
 HEX = {"car": "3f800000", "tree": "40000000"}           # 1.0 and 2.0
@@ -81,8 +179,11 @@ def main():
           opt.get("placeholder") == "car*, -wheel" and opt.get("default") == "")
     check("manifest read from the Loader's metadata", m._manifest_ids(meta, "CryptoObject00") == ID,
           m._manifest_ids(meta, "CryptoObject00"))
-    check("a sequence's metadata list uses its first header",
+    check("an older sequence's metadata list uses its first header",
           m._manifest_ids(json.dumps([json.loads(meta), {}]), "CryptoObject00") == ID)
+    folded = {"frames": 2, "common": json.loads(meta), "per_frame": [{}, {}]}
+    check("a folded sequence's metadata (shared header once) reads the same",
+          m._manifest_ids(json.dumps(folded), "CryptoObject00") == ID)
     _, mt = node.get_matte(crypto, "CryptoObject00", names="tree", metadata=meta)
     check("names 'tree' == clicking the tree on frame 2", torch.equal(mt, mk2))
     _, mall = node.get_matte(crypto, "CryptoObject00", names="*", metadata=meta)
@@ -99,6 +200,8 @@ def main():
     check("names without the manifest: a clear error naming `metadata`", ok)
     _, none = node.get_matte(crypto, "CryptoObject00", names="lamp", metadata=meta)
     check("a name not in the manifest: empty matte (warned), no crash", float(none.sum()) == 0.0)
+
+    test_many_ids_and_cancel(m, node)
 
     print()
     if _failures:

@@ -27,7 +27,8 @@ export function hdrSupported() {
 }
 
 /**
- * Inflate a {data, w, h, lo, hi} tile into a SourceBuffer.
+ * Inflate a {data, w, h, lo, hi[, v, enc, floor, ylo, yhi]} tile into a
+ * SourceBuffer.
  * @returns {Promise<{data: Float32Array, width: number, height: number, hdr: boolean, lo: number, hi: number}>}
  */
 export async function decodeHdrTile(tile) {
@@ -55,15 +56,52 @@ export async function decodeHdrTile(tile) {
         throw new Error(`hdr tile short: got ${count} samples, expected ${expected}`);
     }
 
-    // Undo the range normalisation the packer applied. This is where values
-    // above white come back — the JPEG path had already clamped them away.
+    // Undo the packer's encoding. This is where values above white come
+    // back — the JPEG path had already clamped them away.
+    const lut = tileCodeTable(tile);
+    const out = new Float32Array(expected);
+    for (let i = 0; i < expected; i++) out[i] = lut[u16[i]];
+
+    const lo = Number(tile.lo) || 0;
+    const hi = Number(tile.hi);
+    return { data: out, width: tile.w, height: tile.h, hdr: true, lo,
+             hi: isFinite(hi) ? hi : lo + 1 };
+}
+
+/**
+ * code -> linear value for all 65536 codes of a tile, so decoding is one
+ * table read per sample whatever the encoding.
+ *
+ * Two formats, matching bat_hdr_preview.py (change them together):
+ *   v 2, enc "slog2": codes evenly spaced in y = sign(x)*log2(1 + |x|/floor)
+ *     between ylo and yhi — so shadows keep their precision next to a
+ *     firefly (the reason format 2 exists; see the .py docstring).
+ *   no v (format 1): codes evenly spaced in linear between lo and hi. Still
+ *     decoded, because a payload cached from an older run can arrive here.
+ * Anything newer throws, and every caller falls back to its JPEG.
+ */
+export function tileCodeTable(tile) {
+    const lut = new Float32Array(65536);
+    const v = tile.v == null ? 1 : Number(tile.v);
+    if (v === 2 && tile.enc === "slog2") {
+        const floor = Number(tile.floor), ylo = Number(tile.ylo), yhi = Number(tile.yhi);
+        if (!(floor > 0) || !isFinite(ylo) || !isFinite(yhi)) {
+            throw new Error("hdr tile: bad slog2 parameters");
+        }
+        const k = (yhi - ylo) / 65535;
+        for (let c = 0; c < 65536; c++) {
+            const y = ylo + c * k;
+            const a = floor * (Math.pow(2, Math.abs(y)) - 1);
+            lut[c] = y < 0 ? -a : a;
+        }
+        return lut;
+    }
+    if (v !== 1) throw new Error(`hdr tile: unknown format ${tile.v}/${tile.enc}`);
     const lo = Number(tile.lo) || 0;
     const hi = Number(tile.hi);
     const k = ((isFinite(hi) ? hi : lo + 1) - lo) / 65535;
-    const out = new Float32Array(expected);
-    for (let i = 0; i < expected; i++) out[i] = lo + u16[i] * k;
-
-    return { data: out, width: tile.w, height: tile.h, hdr: true, lo, hi: lo + k * 65535 };
+    for (let c = 0; c < 65536; c++) lut[c] = lo + c * k;
+    return lut;
 }
 
 let _le = null;

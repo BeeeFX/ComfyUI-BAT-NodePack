@@ -50,7 +50,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from .bat_exr import OIIO_AVAILABLE, ExrProcessor
+from .bat_exr import OIIO_AVAILABLE, ExrProcessor, fold_frame_headers
 from .bat_preview import generate_preview_for_comfyui
 from .bat_sequence import SequenceHandler
 
@@ -1037,11 +1037,15 @@ class BatLoader:
         # frame that loaded.
         loaded.sort()
         layer_names = names_by_index[loaded[0]]
-        metadata_list = [json.loads(meta_json[i]) for i in loaded]
+        # Folded, not one full header per frame: each header carries the
+        # cryptomatte manifest, and a list of them made a 300 MB string out of
+        # a 1 MB manifest on 300 frames. See bat_exr.fold_frame_headers.
+        metadata = fold_frame_headers([meta_json[i] for i in loaded])
+        meta_json.clear()
 
         rgb, alpha, crypto, layers = batcher.finish(loaded)
         return (rgb, _mask_from_alpha(alpha), None, layers,
-                _names_text(layer_names), crypto, json.dumps(metadata_list),
+                _names_text(layer_names), crypto, json.dumps(metadata),
                 SEQUENCE_FPS)
 
     # ── movies ──────────────────────────────────────────────────────────────
