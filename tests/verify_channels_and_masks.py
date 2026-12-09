@@ -182,6 +182,26 @@ def main():
     if out is not None:
         check("... (4 in, 4 out)", out.shape[-1] == 4, str(tuple(out.shape)))
 
+    print("\nRGBA through Grade / Animated Grade: alpha is never graded")
+    rgba = img(4)
+    g = M["bat_grade"].BatGrade()
+    out = runs("Grade master path on RGBA (lift 0.1, gain 1.2)", lambda: grade(rgba)["result"][0])
+    if out is not None:
+        check("... alpha untouched", torch.equal(out[..., 3], rgba[..., 3].float()))
+    cg = json.dumps({"r": {"gain": 1.3}, "saturation": 0.5})
+    out = runs("Grade per-channel path on RGBA", lambda: g.grade(
+        rgba, 0.0, 1.0, 0.1, 1.2, 1.0, 0.0, 1.0, False, False, 0, channel_grade=cg)["result"][0])
+    if out is not None:
+        check("... keeps 4 channels", out.shape[-1] == 4, str(tuple(out.shape)))
+        check("... alpha untouched", out.shape[-1] == 4 and torch.equal(out[..., 3], rgba[..., 3].float()))
+    clip = img(4, n=6)
+    st = json.dumps({"keyframes": {"0": {"gain": 1.5}, "3": {"gain": 1.5, "saturation": 0.4}}})
+    out = runs("Animated Grade on RGBA, per-channel keys on part of the range",
+               lambda: M["bat_animated_grade"].BatAnimatedGrade().grade(clip, st)["result"][0])
+    if out is not None:
+        check("... keeps 4 channels and alpha", out.shape[-1] == 4 and torch.equal(out[..., 3], clip[..., 3].float()),
+              str(tuple(out.shape)))
+
     print("\nUncrop: processed channels differ from the plate")
     unc = M["bat_uncrop"].BatUncrop()
     plate = img(4)

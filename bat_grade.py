@@ -121,7 +121,18 @@ def channel_grade_is_identity(chans, sat):
     return sat == 1.0 and all(chans[c][k] == _CH_IDENTITY[k] for c in "rgb" for k in CHANNEL_KEYS)
 
 
-def _apply_grade(
+def _apply_grade(image: torch.Tensor, mask, *args, **kwargs) -> torch.Tensor:
+    """Grade the colour channels only; an alpha (4th) channel passes through
+    untouched. The master path used to grade alpha with the colour (lift 0.1
+    turned alpha 0 into 0.1) and the per-channel path returned 3 channels, so
+    an RGBA clip lost its alpha, and Animated Grade crashed mixing the two."""
+    if image.shape[-1] > 3:
+        rgb = _apply_grade_core(image[..., :3], mask, *args, **kwargs)
+        return torch.cat([rgb, image[..., 3:].to(rgb.dtype)], dim=-1)
+    return _apply_grade_core(image, mask, *args, **kwargs)
+
+
+def _apply_grade_core(
     image: torch.Tensor,      # (N, H, W, 3) float in [0,1]
     mask: torch.Tensor,       # (N, H, W)    float in [0,1], or None
     blackpoint: float,
