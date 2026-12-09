@@ -115,7 +115,7 @@ Names match the Add Node menu; the 🦇 prefix is omitted here.
 | --- | --- |
 | **Grade** | Adjust blackpoint, lift, gain, and gamma, Nuke-style. |
 | **Advanced Blend** | Blend images; mix tone and detail separately. |
-| **Layered Images** | Composite up to eight masked layers. |
+| **Layered Images** | Composite up to eight masked layers. Safe on scene-linear (HDR) plates: normal, plus, minus, darken, lighten, multiply, difference, divide and hue / saturation / colour / luminosity. Screen, overlay, soft / hard light, colour dodge / burn and exclusion are display-referred. **Divide** floors its divisor at 0.001, so a black or near-black top layer gives at most 1000× the backdrop (it used to give white, as in Photoshop); after a display clamp it looks the same. |
 | **Rescale** | Resize image and mask while comparing at a fixed viewing size. |
 | **Lines** | Extract lines and edges for ControlNet or comp, with a live preview. |
 | **Pose** | Pose keypoints (body, hands, face, or animals) for ControlNet, with a live preview. |
