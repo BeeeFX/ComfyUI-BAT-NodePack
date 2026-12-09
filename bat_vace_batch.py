@@ -3,6 +3,8 @@ import logging
 import torch
 import torch.nn.functional as F
 
+from .bat_masks import as_mask_batch
+
 logger = logging.getLogger("[Bat_VaceBatchTool]")
 _warned_plate_no_mask = False
 
@@ -50,7 +52,8 @@ class _FlexibleOptional(dict):
 def _hw(t, is_mask):
     """(H, W) of an IMAGE (N,H,W,C) or a MASK ((H,W) or (N,H,W))."""
     if is_mask:
-        return (int(t.shape[0]), int(t.shape[1])) if t.ndim == 2 else (int(t.shape[-2]), int(t.shape[-1]))
+        t = as_mask_batch(t)
+        return int(t.shape[-2]), int(t.shape[-1])
     return int(t.shape[1]), int(t.shape[2])
 
 
@@ -75,9 +78,8 @@ def _resize_image(t, H, W):
 
 
 def _resize_mask(t, H, W):
-    # t: [N, H, W] or [H, W]
-    if t.ndim == 2:
-        t = t.unsqueeze(0)
+    # Any MASK shape; a 4-D one used to reach F.interpolate as 5-D.
+    t = as_mask_batch(t)
     if t.shape[-2] == H and t.shape[-1] == W:
         return t
     tt = t.unsqueeze(1)

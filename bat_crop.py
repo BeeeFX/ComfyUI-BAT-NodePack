@@ -17,6 +17,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .bat_ui_ref import stash_ui
+from .bat_masks import as_mask_batch
 
 
 def _first(img):
@@ -165,13 +166,7 @@ def _mask_batch(mask):
     """A MASK as (M,H,W). Some nodes emit a bare (H,W) mask, or (M,H,W,1) /
     (M,1,H,W); read as (M,H,W) those took H as the batch size and failed
     further down. Same normalisation as bat_merge_mattes._as_batch."""
-    if mask is None:
-        return None
-    if mask.dim() == 2:
-        return mask.unsqueeze(0)
-    if mask.dim() == 4:
-        return mask[..., 0] if mask.shape[-1] == 1 else mask[:, 0]
-    return mask
+    return as_mask_batch(mask)
 
 
 def _broadcast_mask_to_n(mask, n):

@@ -615,6 +615,35 @@ def test_missing_frames(root, node):
         print("  ..   no OpenImageIO: the EXR header fps checks skip")
 
 
+def test_unreadable_exr_frame(root, node):
+    """A frame that is there but won't decode (truncated, still being written)
+    used to be skipped silently: a 5-frame load returned 4 and every later
+    frame shifted by one. Now warn / error stop with the frame named, and hold
+    fills it with the frame before."""
+    print("\nan EXR sequence with a frame that won't decode")
+    if not HAVE_OIIO:
+        print("  .... skipped (no OpenImageIO)")
+        return
+    os.makedirs(f"{root}/bad")
+    for i, f in enumerate(range(1001, 1006)):
+        make_exr(f"{root}/bad/shot_{f}.exr", i)
+    with open(f"{root}/bad/shot_1003.exr", "r+b") as fh:     # truncate mid-file
+        fh.truncate(200)
+    pat = f"{root}/bad/shot_####.exr"
+    for mode in ("warn", "error"):
+        try:
+            res = load(node, pat, missing_frames=mode)
+            check(f"{mode}: stops instead of loading {tuple(res[0].shape)[0]} frames", False, True)
+        except Exception as exc:
+            msg = str(exc)
+            check(f"{mode}: stops, naming frame 1003", "1003" in msg and "decoded" in msg, True)
+    images = load(node, pat, missing_frames="hold")[0]
+    check("hold: all five frames", tuple(images.shape)[0], 5)
+    # R carries seed/100: frame 1003 (seed 2) is held from 1002 (seed 1).
+    check("hold: 1003 is held from 1002, later frames don't shift",
+          [round(float(images[i, 0, 0, 0]) * 100) for i in range(5)], [0, 1, 1, 3, 4])
+
+
 def _write_exr(path, data, names):
     spec = oiio.ImageSpec(data.shape[1], data.shape[0], len(names), "float")
     spec.channelnames = names
@@ -788,6 +817,7 @@ def main():
         test_frame_picker_exr(root)
         test_scan(root, node)
         test_missing_frames(root, node)
+        test_unreadable_exr_frame(root, node)
         test_summary_on_load()
         test_is_changed(root, node)     # last: it mutates the material
     finally:

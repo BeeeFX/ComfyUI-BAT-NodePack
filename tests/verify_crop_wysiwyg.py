@@ -141,6 +141,29 @@ def test_editor_matches_render(bc, bac):
     check("...which is on the plate (no fill in the output)",
           float(out[0].min()) > 0.1, float(out[0].min()))
 
+    # Straight boxes: the editor slides an overhanging box as the render does.
+    # It used to shrink it (x -> W-1, w -> 1): a template box on a smaller
+    # plate became a 1-px sliver after the first run.
+    rng2 = random.Random(9)
+    axis_bad = []
+    small = plate(1, 90, 160, "gradient")
+    for _ in range(300):
+        W, H = 160, 90
+        w = 8 * rng2.randint(1, 26)
+        h = 8 * rng2.randint(1, 14)
+        x = rng2.randint(-200, 300)
+        y = rng2.randint(-120, 200)
+        js = json.loads(ctx.eval(f"JSON.stringify(constrainAxisRect({x}, {y}, {w}, {h}, {W}, {H}))"))
+        res = bc.BatCrop().crop(small, x, y, w, h, 0.0, 8, False, "free", True, "black")
+        info = (res["result"] if isinstance(res, dict) else res)[1]
+        py = {"x": info["x"], "y": info["y"], "w": info["w"], "h": info["h"]}
+        if py != js:
+            axis_bad.append(((x, y, w, h), js, py))
+    check("constrainAxisRect == the render's straight-box clamp (300 cases)", not axis_bad, axis_bad[:3])
+    tpl = json.loads(ctx.eval("JSON.stringify(constrainAxisRect(1400, 40, 512, 256, 1280, 720))"))
+    check("template box 1400+512 on a 1280 plate slides to x 768, keeps 512 wide",
+          (tpl["x"], tpl["w"]) == (768, 512), tpl)
+
     # The editors use it for rotated rects (they skipped them before).
     a_src = open(os.path.join(PACK, "web", "bat_animated_crop.js"), encoding="utf-8").read()
     c_src = open(os.path.join(PACK, "web", "bat_crop.js"), encoding="utf-8").read()
@@ -149,6 +172,7 @@ def test_editor_matches_render(bc, bac):
           and "return constrainRect(interpolateRect(" in a_src)
     check("Crop editor no longer skips rotated rects in clampRectToImage",
           "constrainRotatedXY(get(\"crop_x\")" in c_src
+          and "constrainAxisRect(get(\"crop_x\")" in c_src
           and "rotated: leave alone" not in a_src)
 
 

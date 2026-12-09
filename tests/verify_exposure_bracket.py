@@ -378,6 +378,30 @@ def main():
                     failures.append((f"merge level {evs} {align}/{reference}",
                                      f"merged/plate = {ratio:.4f}, want ~1.0"))
 
+    # ── 4b. a region clipped in EVERY pass keeps its level ───────────────
+    # Each pass's weight there is exp(-1/(8 sigma^2)): 2e-22 at sigma 0.05.
+    # The old 1e-4 floor on the weight sum crushed those pixels to black
+    # (~3 stops dark at sigma 0.1). Passes are pre-scaled so k*pass == the
+    # plate: the merge must return the plate whatever the weights.
+    H2, W2 = 4, 5
+    hot = torch.full((1, H2, W2, 3), 50.0)
+    clipped = [(ev, hot * (2.0 ** ev)) for ev in (-1.0, 0.0, 1.0)]
+    ks = [2.0 ** -ev for ev in (-1.0, 0.0, 1.0)]
+    for sigma in (0.05, 0.1, 0.2):
+        out = node._weighted_merge(clipped, hot, "srgb", ks, sigma)
+        ratio = float(out.mean() / 50.0)
+        if not 0.999 < ratio < 1.001:
+            failures.append((f"clipped-everywhere merge at sigma {sigma}",
+                             f"merged/plate = {ratio:.4g}, want 1.0"))
+        js_out = json.loads(js_merge(json.dumps({
+            "plate": hot.reshape(-1).tolist(),
+            "passes": [{"ev": ev, "lin": img.reshape(-1).tolist()} for ev, img in clipped],
+            "w": W2, "h": H2, "mode": "srgb", "scales": ks, "sigma": sigma})))
+        jr = sum(js_out["out"]) / len(js_out["out"]) / 50.0
+        if not 0.999 < jr < 1.001:
+            failures.append((f"JS clipped-everywhere merge at sigma {sigma}",
+                             f"merged/plate = {jr:.4g}, want 1.0"))
+
     # ── 5. chunked alignment == whole-batch alignment ────────────────────
     # _alignment accumulates its sums per chunk now; the chunk size must not
     # move the answer beyond float noise.

@@ -66,8 +66,9 @@ _PRUNED_GROUPS = {
     "Bat_Sam31Segmenter":    ((1,),),
     # Merge Mattes: added, removed, trust_zone (debug outputs).
     "Bat_MergeMattes":       ((1,), (2,), (3,)),
-    # Despill: premultiplied, comp.
-    "Bat_Despill":           ((1,), (2,)),
+    # Despill: premultiplied, comp, spill_map. spill_map was missing here, so
+    # wiring it after a run hit the cache and handed out the 1x1 stub.
+    "Bat_Despill":           ((1,), (2,), (3,)),
     "Bat_Loader":            ((2,), (3, 4, 5, 6)),
     "Bat_VideoLoader":       ((2,),),
     "Bat_AdvancedBlend":     ((0,), (1,), (2,)),

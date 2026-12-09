@@ -145,6 +145,7 @@ from PIL import Image
 
 from . import bat_interrupt as _interrupt
 from .bat_hdr_preview import hdr_tile
+from .bat_masks import as_mask_batch
 from .bat_ui_ref import stash_ui
 
 try:
@@ -638,7 +639,11 @@ def _split(x: torch.Tensor, radius: float, mode: str):
 
 def _recombine(low: torch.Tensor, high: torch.Tensor, mode: str) -> torch.Tensor:
     if mode == "divide":
-        return low * high
+        # Against the same floored lowpass _split divided by, so a pass-through
+        # returns the input. Multiplying by the raw lowpass turned a pixel whose
+        # lowpass sits at or below EPS (negative blacks, ringing at a letterbox)
+        # into a firefly: low -0.001, x -0.0012 came back as +1.2.
+        return low.clamp(min=EPS) * high
     return low + high
 
 
@@ -874,9 +879,8 @@ class BatAdvancedBlend:
         mask for every frame at once."""
         if mask is None:
             return None
-        m = mask.to(device=device, dtype=dtype).clamp(0.0, 1.0)
-        if m.ndim == 2:
-            m = m.unsqueeze(0)
+        # (N,H,W,1) / (N,1,H,W) used to become a 5-D gate or fail to expand.
+        m = as_mask_batch(mask).to(device=device, dtype=dtype).clamp(0.0, 1.0)
         if m.shape[0] == 1 and n > 1:
             m = m.expand(n, -1, -1)
         elif m.shape[0] < n:

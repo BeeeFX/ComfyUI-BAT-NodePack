@@ -92,8 +92,12 @@ MAX_STOPS = 8
 # in EVERY pass still merges to something rather than dividing by zero.
 _WELL_EXPOSED_SIGMA = 0.2
 
-# Floor on the summed weight before it is used as a divisor.
-_W_FLOOR = 1e-4
+# Floor on the summed weight before it is used as a divisor: only there to
+# avoid 0/0. The result is a weighted MEAN (bounded by the passes), so a tiny
+# weight sum is still exact. It was 1e-4, which crushed pixels clipped in
+# every pass: their weights are ~exp(-1/(8 sigma^2)), 2e-22 at sigma 0.05, so
+# they merged to black (or ~3 stops dark at sigma 0.1).
+_W_FLOOR = 1e-30
 
 # Long edge of the on-node preview tile. Smaller than Bat_AdvancedBlend's 512
 # because the strip derives up to eight exposures from it on every repaint and

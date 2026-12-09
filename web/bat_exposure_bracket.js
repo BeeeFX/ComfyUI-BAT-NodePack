@@ -255,7 +255,7 @@ function syncMergeInputs(node) {
 // ═════════════════════════════════════════════════════════════════════════
 
 const LUMA_R = 0.2126, LUMA_G = 0.7152, LUMA_B = 0.0722;   // mirrors _LUMA
-const W_FLOOR = 1e-4;                                      // mirrors _W_FLOOR
+const W_FLOOR = 1e-30;                                     // mirrors _W_FLOOR (0/0 guard only)
 const K_MIN = 1 / 64, K_MAX = 64;                          // mirrors _K_MIN/_K_MAX
 const MIN_OVERLAP = 0.002;                                 // mirrors _MIN_OVERLAP
 const T_EPS = 1e-6;                                        // mirrors _EPS
