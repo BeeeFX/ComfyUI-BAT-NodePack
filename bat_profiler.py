@@ -727,7 +727,11 @@ def _send(event: str, data: Dict[str, Any], sid: Optional[str] = None) -> None:
 class Sampler(threading.Thread):
     def __init__(self):
         super().__init__(name="BAT-Profiler-Sampler", daemon=True)
-        self._stop = threading.Event()
+        # Not "_stop": that name is Thread._stop(), which threading's
+        # after-fork cleanup calls on every thread. An Event there made
+        # each fork in the process (a subprocess helper, a dataloader)
+        # log a TypeError and leave the child's thread table half-reset.
+        self._stop_evt = threading.Event()
         # Idling between runs must not delay the first sample of the
         # next one: _begin_run wakes the thread rather than letting it
         # sleep out its idle interval. Without this a short run finishes
@@ -773,7 +777,7 @@ class Sampler(threading.Thread):
     # -- loop ---------------------------------------------------------
     def run(self) -> None:
         last_flush = 0.0
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             try:
                 with _lock:
                     run = _current
@@ -848,7 +852,7 @@ class Sampler(threading.Thread):
         self._wake.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
         self._wake.set()
 
 

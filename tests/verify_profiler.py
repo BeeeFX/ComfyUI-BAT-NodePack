@@ -285,6 +285,41 @@ def t_records():
 t_records()
 
 # ─────────────────────────────────────────────────────────────────────
+print("\n[3b] sampler thread survives a fork")
+
+
+def t_sampler_fork():
+    """threading's after-fork cleanup calls ``thread._stop()`` on every
+    thread but the forking one. The sampler used to keep its stop Event
+    in ``self._stop``, shadowing that method: every fork in the process
+    logged a TypeError and left the child's thread table half-cleaned.
+    Call it exactly the way the cleanup does."""
+    import threading
+    s = prof.Sampler()
+    check("the sampler does not shadow Thread._stop",
+          "_stop" not in vars(s) and callable(s._stop)
+          and not isinstance(s._stop, threading.Event),
+          f"_stop is {type(s._stop).__name__}")
+    s.start()
+    s.stop()
+    try:
+        # join() itself calls self._stop() once the thread has ended.
+        s.join(5)
+        s._stop()          # what threading._after_fork() does to it
+        err = None
+    except Exception as e:
+        err = repr(e)
+    check("join and after-fork cleanup can stop the sampler thread", err is None, err or "")
+    try:
+        alive = s.is_alive()   # also reaches _stop() on an ended thread
+    except Exception as e:
+        alive = repr(e)
+    check("stop() still ends the loop", alive is False, str(alive))
+
+
+t_sampler_fork()
+
+# ─────────────────────────────────────────────────────────────────────
 print("\n[4] hooks install against the real execution module")
 
 
