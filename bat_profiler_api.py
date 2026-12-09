@@ -54,13 +54,21 @@ if routes is not None:
 
     @routes.get("/bat/profiler/run/{prompt_id}")
     async def bat_profiler_run(request):
-        """One run in full, including the sample series for the graphs."""
+        """One run in full, including the sample series for the graphs.
+
+        The caller's own runs only, like /state: a run carries its
+        workflow path, and on a shared box that is nobody else's
+        business. Another client's run, or no client_id, reads as unknown
+        rather than forbidden, so ids cannot be probed for existence."""
         with_samples = request.query.get("samples", "1") != "0"
+        client_id = request.query.get("client_id") or None
         # Snapshot under the lock: a live run is still being written by
         # the executor thread, and iterating its node dict unguarded can
         # raise "dictionary changed size during iteration" mid-run.
         with prof._lock:
             run = prof.get_run(request.match_info["prompt_id"])
+            if run is not None and (client_id is None or run.client_id != client_id):
+                run = None
             data = run.to_dict(with_samples=with_samples) if run is not None else None
         if data is None:
             return web.json_response({"error": "unknown run"}, status=404)

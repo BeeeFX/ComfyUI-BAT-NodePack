@@ -389,7 +389,16 @@ export class ProfilerStore {
       const run = b.runs.find((r) => r.prompt_id === promptId);
       if (run) return { wfKey, run };
     }
-    return null;
+    // Stored but not loaded: after a reload mid-run the live run sits in
+    // whichever workflow submitted it, which no panel may have listed
+    // yet. The index knows which one — load that bucket rather than
+    // reporting the run missing (and its events dropped, or filed twice).
+    if (promptId === null || promptId === undefined) return null;
+    this._migrate();
+    const e = this.index().runs[String(promptId)];
+    if (!e || this.cache.has(e.wf)) return null;
+    const run = this.bucket(e.wf).runs.find((r) => r.prompt_id === promptId);
+    return run ? { wfKey: e.wf, run } : null;
   }
 
   upsertNode(promptId, record, title) {

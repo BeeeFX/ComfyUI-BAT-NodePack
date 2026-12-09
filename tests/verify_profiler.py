@@ -600,6 +600,32 @@ def t_state_starts_nothing():
 
 t_state_starts_nothing()
 
+
+def t_run_route_owner():
+    """/run/{id} is the catch-up path the panel uses after a dropped socket
+    or a reload. It skipped the client check /state has, so any browser
+    could read anybody's run — workflow path included — by id."""
+    mine = prof.RunRecord("pr-a", "A")
+    mine.workflow = "wf/a-secret.json"
+    mine.ended, mine.status = mine.started + 1, "ok"
+    prof._history.append(mine)
+    route = API[("GET", "/bat/profiler/run/{prompt_id}")]
+    try:
+        st, body = call(route, {"client_id": "A"}, {"prompt_id": "pr-a"})
+        check("/run serves the caller's own run",
+              st == 200 and body.get("prompt_id") == "pr-a" and body.get("status") == "ok",
+              f"{st} {body}")
+        st, body = call(route, {"client_id": "B"}, {"prompt_id": "pr-a"})
+        check("/run refuses another client's run", st == 404 and "a-secret" not in json.dumps(body),
+              f"{st} {body}")
+        st, body = call(route, {}, {"prompt_id": "pr-a"})
+        check("/run refuses a caller with no client id", st == 404, f"{st} {body}")
+    finally:
+        prof._history.clear()
+
+
+t_run_route_owner()
+
 # ─────────────────────────────────────────────────────────────────────
 print("\n[5] frontend")
 
@@ -989,6 +1015,182 @@ def t_subgraph_titles():
 
 
 t_subgraph_titles()
+
+
+def t_live_run_catch_up():
+    """The crash report blamed the wrong run in two ways. A "run ended"
+    message lost with a dropped socket left `liveRun` set, so the next run
+    relabelled the finished one "lost" — an OOM kill, as far as the report
+    was concerned. And after a reload mid-run `liveRun` was never restored,
+    so core's `executing` events had no run to land in and a run killed
+    from then on had an empty "DIED IN". The real panel functions run here
+    against the real store, a stub localStorage and a scripted backend."""
+    print("\nlive run survives a dropped socket and a reload")
+    try:
+        import quickjs
+    except Exception as e:
+        check("quickjs available", False, f"{e!r}")
+        return
+    src = open(os.path.join(PACK, "web", "bat_profiler.js")).read()
+
+    def slice_fn(name):
+        """A top-level function, sliced out (async included), or "" if
+        this version of the panel has no such function."""
+        i = src.find(f"\nfunction {name}(")
+        if i < 0:
+            i = src.find(f"\nasync function {name}(")
+        if i < 0:
+            return ""
+        j = src.index("{", src.index(")", i))
+        depth, k = 0, j
+        while True:
+            depth += {"{": 1, "}": -1}.get(src[k], 0)
+            if depth == 0:
+                break
+            k += 1
+        return src[i + 1:k + 1]
+
+    store_src = open(os.path.join(PACK, "web", "bat_profiler_store.js")).read()
+    store_src = store_src.replace("export class", "class").replace(
+        "export function", "function").replace("export const", "const")
+    h = src[src.index('api.addEventListener("executing", (ev) => {'):]
+    h = h[:h.index("\n});\n") + 5]
+    caught = [ln for ln in src.splitlines() if ln.startswith("const caughtUp")]
+
+    def page():
+        ctx = quickjs.Context()
+        ctx.eval("""
+          var _store = {};
+          var localStorage = {
+            getItem: function(k){ return (k in _store) ? _store[k] : null; },
+            setItem: function(k, v){ _store[k] = String(v); },
+            removeItem: function(k){ delete _store[k]; }
+          };
+          var setTimeout = function(){ return 0; };
+          var clearTimeout = function(){};
+          var ROUTES = {}, calls = [], listeners = {};
+          var api = {
+            clientId: "me",
+            addEventListener: function(t, f){ listeners[t] = f; },
+            fetchApi: function(url) {
+              calls.push(url);
+              var path = url.split("?")[0];
+              var body = ROUTES[path];
+              return Promise.resolve({ ok: body !== undefined, status: body === undefined ? 404 : 200,
+                                       json: function(){ return Promise.resolve(body); } });
+            }
+          };
+          var app = { graph: { getNodeById: function(){ return null; } } };
+          var state = { liveRun: null, backendCurrent: null, config: { enabled: true },
+                        measure: {}, capabilities: {}, wfKey: "wf/a" };
+          var pendingClaims = new Map();
+          var armOnFirstStatus = false, stateOnFirstStatus = false;
+          function currentKey() { return "wf/current"; }
+          function scheduleRender() {}
+          async function restoreArming() {}
+        """)
+        ctx.eval(store_src)
+        ctx.eval("var store = new ProfilerStore(localStorage);")
+        for fn in ("clientId", "resolveNode", "keyForRun", "reconcileRuns", "fetchState",
+                   "resyncArming", "runUrl", "fileNodes", "adoptRun", "catchUpRun"):
+            code = slice_fn(fn)
+            if code:
+                ctx.eval(code)
+        for ln in caught:
+            ctx.eval(ln)
+        ctx.eval(h)
+        return ctx
+
+    def drain(ctx):
+        while ctx.execute_pending_job():
+            pass
+
+    def status(ctx, pid):
+        return ctx.eval(f'(function(){{ var h = store.findRun("{pid}"); return h ? h.run.status : "missing"; }})()')
+
+    # 1. The socket drops while p1 finishes, so its end message never
+    #    arrives. On reconnect the server says nothing is executing.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p1", started: 100});
+      state.liveRun = "p1";
+      ROUTES["/bat/profiler/state"] = {current: null, config: {enabled: true}, capabilities: {}};
+      ROUTES["/bat/profiler/run/p1"] = {prompt_id: "p1", status: "ok", started: 100, ended: 160,
+        nodes: [{node_id: "9", class_type: "VAEDecode", duration: 1}]};
+      resyncArming();                                   // the "reconnected" handler
+    """)
+    drain(ctx)
+    # The next run starts, as the bat.profiler.run start handler does it.
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p2", started: 200});
+      state.liveRun = "p2";
+      reconcileRuns(store.listRuns("wf/a"));
+    """)
+    drain(ctx)
+    check("a run whose end message was lost is filed as finished, not lost",
+          status(ctx, "p1") == "ok", f"got {status(ctx, 'p1')}")
+    check("... with the records it missed",
+          ctx.eval('!!(store.findRun("p1") && store.findRun("p1").run.nodes["9"])'))
+    check("the catch-up asks for this client's run only",
+          ctx.eval('calls.some(function(u){ return u.indexOf("/bat/profiler/run/p1?client_id=me") === 0; })'),
+          ctx.eval("JSON.stringify(calls)"))
+    check("the new run is the live one", ctx.eval("state.liveRun") == "p2")
+
+    # 2. The server was restarted (OOM-killed) meanwhile: it does not
+    #    know the run, so it really is lost.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/a", {prompt_id: "p5", started: 500});
+      state.liveRun = "p5";
+      ROUTES["/bat/profiler/state"] = {current: null, config: {enabled: true}, capabilities: {}};
+      resyncArming();
+    """)
+    drain(ctx)
+    ctx.eval('reconcileRuns(store.listRuns("wf/a"));')
+    drain(ctx)
+    check("a run the restarted server never heard of is still lost",
+          status(ctx, "p5") == "lost" and ctx.eval("state.liveRun") is None,
+          f"status {status(ctx, 'p5')}, liveRun {ctx.eval('state.liveRun')}")
+
+    # 3. Reload mid-run: the page wrote p3 down, then reloaded. The new
+    #    page's store has nothing loaded, and /state says p3 is executing.
+    ctx = page()
+    ctx.eval("""
+      store.beginRun("wf/b", {prompt_id: "p3", started: 300});
+      store.flush();
+      store = new ProfilerStore(localStorage);          // the reload
+      ROUTES["/bat/profiler/state"] = {current: "p3", config: {enabled: true}, capabilities: {}};
+      fetchState();
+    """)
+    drain(ctx)
+    check("a reload mid-run restores the live run", ctx.eval("state.liveRun") == "p3",
+          str(ctx.eval("state.liveRun")))
+    ctx.eval('listeners.executing({ detail: "42" })')
+    check("the node executing after the reload is recorded for DIED IN",
+          ctx.eval('(function(){ var h = store.findRun("p3");'
+                   ' return h && h.run.inflight ? h.run.inflight.node_id : null; })()') == "42")
+    check("... in the run it belongs to, not a duplicate",
+          ctx.eval('store.listRuns("wf/b").length') == 1
+          and ctx.eval('store.listRuns("wf/current").length') == 0)
+
+    # 4. Reload mid-run before the page wrote anything: catch up from the
+    #    server's copy.
+    ctx = page()
+    ctx.eval("""
+      ROUTES["/bat/profiler/state"] = {current: "p4", config: {enabled: true}, capabilities: {}};
+      ROUTES["/bat/profiler/run/p4"] = {prompt_id: "p4", status: "running", started: 400,
+        ended: null, workflow: "wf/c", baseline: {}, samples: [{t: 400.2, ram: 1}],
+        nodes: [{node_id: "1", class_type: "LoadImage", duration: 0.1}]};
+      fetchState();
+    """)
+    drain(ctx)
+    check("a live run the page never stored is fetched from the server",
+          ctx.eval('(function(){ var h = store.findRun("p4"); return !!h && h.wfKey === "wf/c"'
+                   ' && !!h.run.nodes["1"] && h.run.samples.length === 1; })()')
+          and ctx.eval("state.liveRun") == "p4")
+
+
+t_live_run_catch_up()
 
 # ─────────────────────────────────────────────────────────────────────
 print("\n[6] crash report")
