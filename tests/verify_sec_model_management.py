@@ -304,6 +304,28 @@ def test_no_prompt(sg, ui_ref, torch):
 
 # ─── 3. Points Editor plate ──────────────────────────────────────────────────
 
+def test_download_gate(rt):
+    """Studio rule: no SeC download unless BAT_ALLOW_DOWNLOADS is set, even
+    with auto_download on (an old Advanced Params node saved with it on)."""
+    print("\nSeC downloads are off unless BAT_ALLOW_DOWNLOADS is set")
+    saved = (rt.list_sec_models, rt.download_default_model, os.environ.pop("BAT_ALLOW_DOWNLOADS", None))
+    fetched = []
+    rt.list_sec_models = lambda: []
+    rt.download_default_model = lambda *a, **k: fetched.append(a)
+    try:
+        try:
+            rt.get_model("SeC-4B-fp16.safetensors", auto_download=True)
+            check("no model, auto_download on, variable unset: stops", False)
+        except RuntimeError as e:
+            check("no model, auto_download on, variable unset: stops naming BAT_ALLOW_DOWNLOADS",
+                  "BAT_ALLOW_DOWNLOADS" in str(e), str(e)[:160])
+        check("...and nothing was downloaded", not fetched)
+    finally:
+        rt.list_sec_models, rt.download_default_model = saved[0], saved[1]
+        if saved[2] is not None:
+            os.environ["BAT_ALLOW_DOWNLOADS"] = saved[2]
+
+
 def test_points_editor(pe, ui_ref, torch):
     print("\n3. Points Editor: downscaled plate, true coord space, sidecar")
     from PIL import Image
@@ -335,6 +357,7 @@ def main():
         stub_folder_paths()
     rt, sg, pe, ui_ref = load_pack()
 
+    test_download_gate(rt)
     if mm is not None:
         test_model_management(rt, mm, torch)
     test_segmenter(rt, sg, ui_ref, torch)

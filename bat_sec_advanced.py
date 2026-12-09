@@ -98,9 +98,11 @@ class BatSecAdvancedParams:
                 "auto_download": ("BOOLEAN", {
                     "default": DEFAULTS["auto_download"],
                     "tooltip": "Fetch the ~7.35GB SeC-4B-fp16 checkpoint from HuggingFace into "
-                               "models/sams when none is installed (a pinned revision, checked "
-                               "against its sha256). Off by default: the node then stops with "
-                               "manual download instructions instead.",
+                               "the shared sams model folder when none is installed (a pinned "
+                               "revision, checked against its sha256). Only when downloads "
+                               "are allowed (BAT_ALLOW_DOWNLOADS=1, off by default) and "
+                               "never into the ComfyUI install. Otherwise the node stops with "
+                               "manual download instructions.",
                 }),
             }
         }

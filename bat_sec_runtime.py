@@ -31,6 +31,7 @@ from safetensors.torch import load_file
 import folder_paths
 
 from . import bat_interrupt as _interrupt
+from .bat_downloads import downloads_allowed, refused, safe_targets
 
 # Vendored SeC stack. Imported lazily inside the loader — importing
 # modeling_sec at module scope drags transformers + the whole SAM2 tree into
@@ -190,7 +191,8 @@ def _sams_target_dir():
         candidates = []
     candidates.append(os.path.join(folder_paths.models_dir, "sams"))
 
-    for path in candidates:
+    # Never into the ComfyUI install or this pack (bat_downloads).
+    for path in safe_targets(candidates):
         try:
             os.makedirs(path, exist_ok=True)
             if os.access(path, os.W_OK):
@@ -215,7 +217,8 @@ def download_default_model(filename=HF_DEFAULT_FILE):
         target_dir = _sams_target_dir()
         if target_dir is None:
             raise RuntimeError(
-                "No writable models/sams folder to download the SeC model into. "
+                "No writable 'sams' model folder outside the ComfyUI install to "
+                "download the SeC model into. "
                 "Create one, or add a writable 'sams' path to extra_model_paths.yaml."
             )
 
@@ -625,6 +628,8 @@ def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap
                 "wire a 🦇 SeC Advanced Params node and switch auto_download on, or\n\n"
                 + _manual_instructions()
             )
+        if not downloads_allowed():
+            raise RuntimeError(refused("🦇 SeC", "no SeC model is installed") + _manual_instructions())
         download_default_model()
         available = list_sec_models()
         if not available:
@@ -637,7 +642,8 @@ def get_model(model_file, device="auto", use_flash_attn=True, allow_mask_overlap
 
     spec = next((m for m in available if m["name"] == model_file), None)
 
-    if spec is None and auto_download and model_file in dict(_SINGLE_FILE_MODELS):
+    if (spec is None and auto_download and downloads_allowed()
+            and model_file in dict(_SINGLE_FILE_MODELS)):
         # A workflow explicitly asked for a precision that isn't on disk but is
         # downloadable — honour the request rather than quietly running another.
         # fp8 is excluded on purpose: it loads as fp16, so there is nothing to

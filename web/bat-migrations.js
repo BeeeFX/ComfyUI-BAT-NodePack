@@ -318,7 +318,7 @@ function linesValues(over) {
         xdog_k: 1.6, xdog_sharpen: 20.0, xdog_threshold: 0.3, xdog_softness: 3.0,
         xdog_scribble_threshold: 32, standard_sigma: 6.0, standard_threshold: 8.0,
         teed_safe_steps: 2, hed_safe: true, lineart_coarse: false, mlsd_score: 0.1,
-        mlsd_distance: 0.1, mlsd_line_width: 1, auto_download: true, preview_frame: 0,
+        mlsd_distance: 0.1, mlsd_line_width: 1, auto_download: false, preview_frame: 0,
         match_input_size: false, output_resolution: 0,
     };
     Object.assign(v, over || {});
@@ -441,7 +441,7 @@ function poseValues(over) {
     const v = {
         model: "DWPose-L", detect_body: true, detect_hands: true, detect_face: true,
         max_people: 10, confidence: 0.3, line_scale: 1.0, resolution: 512,
-        match_input_size: false, output_resolution: 0, auto_download: true, preview_frame: 0,
+        match_input_size: false, output_resolution: 0, auto_download: false, preview_frame: 0,
     };
     Object.assign(v, over || {});
     return [v.model, v.detect_body, v.detect_hands, v.detect_face, v.max_people,

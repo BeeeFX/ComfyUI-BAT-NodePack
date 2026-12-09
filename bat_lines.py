@@ -412,9 +412,12 @@ class BatLines:
                     "tooltip": "Minimum segment length. Higher = drops short segments."}),
                 "mlsd_line_width": ("INT", {"default": 1, "min": 1, "max": 16, "tooltip":
                     "Drawn line thickness in output pixels."}),
-                "auto_download": ("BOOLEAN", {"default": True, "tooltip":
-                    "Fetch a model filter's weights on first use (pinned + "
-                    "checksummed) into models/lines. Off = fail with instructions."}),
+                "auto_download": ("BOOLEAN", {"default": False, "tooltip":
+                    "Fetch a model filter's missing weights on first use (pinned + "
+                    "checksummed) into the shared lines model folder. Only when "
+                    "downloads are allowed (BAT_ALLOW_DOWNLOADS=1, off by "
+                    "default) and never into the ComfyUI install. Otherwise the "
+                    "node stops and says which file to put where."}),
                 "preview_frame": ("INT", {"default": 0, "min": 0, "max": 99999, "tooltip":
                     "Which frame of the batch the live preview shows."}),
                 # Added 2026-12-02, at the END so saved widgets_values keep lining up.

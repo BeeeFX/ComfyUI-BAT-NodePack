@@ -272,6 +272,8 @@ def test_downloader():
     import hashlib
     good = hashlib.sha256(payload).hexdigest()
     saved = dict(models.MODELS)
+    prev_env = os.environ.pop("BAT_ALLOW_DOWNLOADS", None)
+    os.environ["BAT_ALLOW_DOWNLOADS"] = "1"     # the fetch checks below
     try:
         with tempfile.TemporaryDirectory() as d:
             models.MODELS["fake"] = {"path": "fake/w.pth", "url": "https://example.invalid/w.pth",
@@ -305,9 +307,30 @@ def test_downloader():
             except RuntimeError as e:
                 check("auto_download off gives manual instructions",
                       models.MODELS["teed"]["url"] in str(e) and "teed/7_model.pth" in str(e))
+            # Studio rule: off by default, never into the install.
+            del os.environ["BAT_ALLOW_DOWNLOADS"]
+            called = []
+            try:
+                models.ensure("teed", auto_download=True, dirs=[d],
+                              _urlopen=lambda *a, **k: called.append(1))
+                check("auto_download on, BAT_ALLOW_DOWNLOADS unset: stops", False)
+            except RuntimeError as e:
+                msg = str(e)
+                check("auto_download on, BAT_ALLOW_DOWNLOADS unset: stops, naming the variable, "
+                      "the URL and where the file goes",
+                      "BAT_ALLOW_DOWNLOADS" in msg and models.MODELS["teed"]["url"] in msg
+                      and models.MODELS["teed"]["path"] in msg, msg[:200])
+            check("...and nothing was fetched", not called)
+            bd = sys.modules["batpack.bat_downloads"]
+            inside = os.path.join(PACK, "models", "lines")
+            check("a folder inside the pack is never a download target",
+                  bd.safe_targets([inside, d]) == [d], str(bd.safe_targets([inside, d])))
     finally:
         models.MODELS.clear()
         models.MODELS.update(saved)
+        os.environ.pop("BAT_ALLOW_DOWNLOADS", None)
+        if prev_env is not None:
+            os.environ["BAT_ALLOW_DOWNLOADS"] = prev_env
 
     pinned = all(("/resolve/" in m["url"] and "/main/" not in m["url"]) or "raw.githubusercontent.com" in m["url"]
                  for m in models.MODELS.values())
