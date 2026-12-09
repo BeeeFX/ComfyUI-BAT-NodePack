@@ -74,9 +74,29 @@ def run(node, plate, hdr_ai):
     return node.composite(plate, hdr_ai, linear_out_primaries="rec2020")["result"]
 
 
+def spare_output_check(node, plate, hdr_ai):
+    """An empty version's outputs repeat version 1, so version 1 must build
+    what those slots ask for. Only image_out_2 wired (hdr_ai_2 empty): it used
+    to come back as the 1x1 stub of a pruned version 1."""
+    prompt = {
+        "2": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+        "1": {"class_type": "Bat_HDRTonalComposite",
+              "inputs": {"plate_sdr": ["2", 0], "hdr_ai": ["2", 0]}},
+        "10": {"class_type": "SaveImage", "inputs": {"images": ["1", 2]}},
+    }
+    res = node.composite(plate, hdr_ai, prompt=prompt, unique_id="1")["result"]
+    want = tuple(plate.shape)
+    check("an empty version's wired output is a real frame, not a 1x1 stub "
+          "(only image_out_2 wired, hdr_ai_2 empty)",
+          tuple(res[2].shape) == want, f"{tuple(res[2].shape)} vs {want}")
+    check("...and its linear twin is pruned when nothing reads it",
+          tuple(res[3].shape)[1:3] in ((1, 1), want[1:3]))
+
+
 def main():
     node = hdr.BatHDRTonalComposite()
     plate, hdr_ai = inputs()
+    spare_output_check(node, plate, hdr_ai)
 
     print("\ndevice handling (CPU)")
     real_dev = hdr._compute_device
