@@ -54,6 +54,14 @@ build.
 Conforming applies to every output at once — image, mask, layers, cryptomatte
 and the sizes in `metadata`.
 
+A sequence's `metadata` is folded rather than one full header per frame:
+`{"frames": N, "common": {…}, "per_frame": [{…}, …]}`, with what every frame
+shares (the cryptomatte manifest above all) stored once in `common` and only
+what differs (file path, windows, timecode…) per frame. A list of full headers
+made a 300 MB string out of a 1 MB manifest on 300 frames. Read it with
+`bat_exr.frame_header(metadata, i)`, which rebuilds frame `i`'s full header and
+also reads the older list form and a single EXR's plain header.
+
 ### Canvas editors
 
 Interactive nodes that draw a live preview on the node itself. All of them

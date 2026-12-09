@@ -24,6 +24,7 @@ import torch
 import server
 
 from . import bat_interrupt as _interrupt
+from .bat_exr import frame_header
 
 logger = logging.getLogger(__name__)
 
@@ -174,18 +175,15 @@ def _manifest_ids(metadata, layer):
     Cryptomatte stores each matte's manifest in the EXR header as
     ``cryptomatte/<key>/name`` (e.g. "CryptoObject") and
     ``cryptomatte/<key>/manifest`` (JSON: name -> 8-hex-digit hash). The id in
-    the rank channels is that 32-bit hash reinterpreted as a float. A sequence's
-    metadata is a list of per-frame headers; the first one is used (the
-    manifest is per render, not per frame). Returns {} when there is none.
+    the rank channels is that 32-bit hash reinterpreted as a float. A
+    sequence's metadata holds its shared header once (bat_exr.frame_header
+    reads it, and the older one-header-per-frame list); the first frame's
+    header is used (the manifest is per render, not per frame). Returns {}
+    when there is none.
     """
     if not metadata:
         return {}
-    try:
-        meta = json.loads(metadata) if isinstance(metadata, str) else metadata
-    except (TypeError, ValueError):
-        return {}
-    if isinstance(meta, list):
-        meta = meta[0] if meta else {}
+    meta = frame_header(metadata, 0)
     attrs = {}
     for sub in (meta or {}).get("subimages", []) or []:
         attrs.update(sub.get("extra_attributes") or {})

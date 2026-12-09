@@ -179,8 +179,11 @@ def main():
           opt.get("placeholder") == "car*, -wheel" and opt.get("default") == "")
     check("manifest read from the Loader's metadata", m._manifest_ids(meta, "CryptoObject00") == ID,
           m._manifest_ids(meta, "CryptoObject00"))
-    check("a sequence's metadata list uses its first header",
+    check("an older sequence's metadata list uses its first header",
           m._manifest_ids(json.dumps([json.loads(meta), {}]), "CryptoObject00") == ID)
+    folded = {"frames": 2, "common": json.loads(meta), "per_frame": [{}, {}]}
+    check("a folded sequence's metadata (shared header once) reads the same",
+          m._manifest_ids(json.dumps(folded), "CryptoObject00") == ID)
     _, mt = node.get_matte(crypto, "CryptoObject00", names="tree", metadata=meta)
     check("names 'tree' == clicking the tree on frame 2", torch.equal(mt, mk2))
     _, mall = node.get_matte(crypto, "CryptoObject00", names="*", metadata=meta)

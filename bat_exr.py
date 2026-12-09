@@ -55,6 +55,126 @@ def _own_tensor(array: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(array).float()
 
 
+# ---------------------------------------------------------------------------
+# A sequence's `metadata` output
+# ---------------------------------------------------------------------------
+# It used to be a JSON list with every frame's full header, and a header
+# carries the cryptomatte manifest: 1 MB of manifest x 300 frames made a
+# 300 MB string on the output, in the prompt cache and in anything that
+# displayed it. A sequence's headers are almost all the same, so they are
+# folded into what every frame shares, stored once, plus what each frame has
+# of its own (file path, windows, timecode…):
+#
+#     {"frames": N, "common": {...header...}, "per_frame": [{...}, ...]}
+#
+# `frame_header(meta, i)` rebuilds frame i's full header and also reads the
+# older list form and a single still's plain header, so every reader should
+# go through it rather than indexing the JSON itself.
+
+_ABSENT = object()
+
+
+def _dict_list(v):
+    return isinstance(v, list) and all(isinstance(x, dict) for x in v)
+
+
+def _common(a, b):
+    """What headers `a` and `b` share, in the header's own shape. Dicts are
+    shared key by key and lists of dicts (`subimages`) position by position,
+    with {} where nothing is shared; anything else is shared only whole."""
+    if a == b:
+        return a
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = {}
+        for k, v in a.items():
+            if k in b:
+                c = _common(v, b[k])
+                if c is not _ABSENT:
+                    out[k] = c
+        return out if out else _ABSENT
+    if _dict_list(a) and _dict_list(b) and len(a) == len(b):
+        out = [_common(x, y) for x, y in zip(a, b)]
+        return [{} if c is _ABSENT else c for c in out]
+    return _ABSENT
+
+
+def _diff(f, c):
+    """What header `f` has beyond the shared part `c` (_ABSENT if nothing)."""
+    if f == c:
+        return _ABSENT
+    if isinstance(f, dict) and isinstance(c, dict):
+        out = {}
+        for k, v in f.items():
+            d = v if k not in c else _diff(v, c[k])
+            if d is not _ABSENT:
+                out[k] = d
+        return out if out else _ABSENT
+    if _dict_list(f) and _dict_list(c) and len(f) == len(c):
+        out = [_diff(x, y) for x, y in zip(f, c)]
+        if all(d is _ABSENT for d in out):
+            return _ABSENT
+        return [{} if d is _ABSENT else d for d in out]
+    return f
+
+
+def _merge(c, d):
+    """Inverse of `_diff`: the shared part `c` with one frame's own `d`."""
+    if isinstance(c, dict) and isinstance(d, dict):
+        out = dict(c)
+        for k, v in d.items():
+            out[k] = _merge(c[k], v) if k in c else v
+        return out
+    if _dict_list(c) and _dict_list(d) and len(c) == len(d):
+        return [_merge(x, y) for x, y in zip(c, d)]
+    return d
+
+
+def fold_frame_headers(header_jsons) -> dict:
+    """Per-frame header JSON strings -> the folded sequence form above.
+
+    Parses one frame at a time, twice (once to find the shared part, once to
+    take each frame's remainder), so only one parsed header is alive at once
+    rather than every frame's manifest as Python objects."""
+    common = _ABSENT
+    for raw in header_jsons:
+        h = json.loads(raw)
+        common = h if common is _ABSENT else _common(common, h)
+        if common is _ABSENT:
+            common = {}
+    if common is _ABSENT:
+        common = {}
+    per_frame = []
+    for raw in header_jsons:
+        d = _diff(json.loads(raw), common)
+        per_frame.append({} if d is _ABSENT else d)
+    return {"frames": len(per_frame), "common": common, "per_frame": per_frame}
+
+
+def frame_header(meta, index: int = 0) -> dict:
+    """Frame `index`'s full header from a Loader `metadata` output (a JSON
+    string or the parsed value): the folded sequence form, the older
+    list-of-headers form, or a single still's header. {} if there is none."""
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except (TypeError, ValueError):
+            return {}
+    if isinstance(meta, list):
+        if not meta:
+            return {}
+        h = meta[max(0, min(int(index), len(meta) - 1))]
+        return h if isinstance(h, dict) else {}
+    if not isinstance(meta, dict):
+        return {}
+    per = meta.get("per_frame")
+    if isinstance(per, list) and isinstance(meta.get("common"), dict):
+        if not per:
+            return dict(meta["common"])
+        d = per[max(0, min(int(index), len(per) - 1))]
+        return _merge(meta["common"], d if isinstance(d, dict) else {})
+    return meta
+
+
 def _spec_windows(spec):
     """`spec`'s data and display windows as ``(x, y, width, height)`` pairs.
 
