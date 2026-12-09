@@ -711,6 +711,7 @@ python tests/verify_channels_and_masks.py   # the IMAGE / MASK shapes other pack
 python tests/verify_grid_merge.py
 python tests/verify_mask_morph.py
 python tests/verify_despill.py
+python tests/verify_output_pruning_table.py   # every skipped output is in the prompt-hooks cache table
 python tests/verify_merge_mattes.py [PRIMARY_NPZ SECONDARY_NPZ]
 python tests/verify_matte_temporal_smooth.py [PLATE_DIR ALPHA_NPZ]
 python tests/verify_lines.py                # CPU, no weights
