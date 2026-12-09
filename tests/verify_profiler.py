@@ -502,6 +502,105 @@ def t_failures():
 t_failures()
 
 # ─────────────────────────────────────────────────────────────────────
+print("\n[4c] REST routes")
+
+
+class FakeServer:
+    """Stands in for ``server.PromptServer`` while a test needs one: a
+    real aiohttp route table to register on, and the socket map
+    (client_id -> websocket) core keeps of connected browsers."""
+    def __init__(self):
+        from aiohttp import web
+        self.routes = web.RouteTableDef()
+        self.sockets = {}
+
+    def send_sync(self, *a, **k):
+        pass
+
+
+class fake_server_module:
+    """Swap a stub ``server`` module in for the duration of a block."""
+    def __init__(self, inst):
+        self.inst = inst
+
+    def __enter__(self):
+        self.saved = sys.modules.get("server")
+        mod = types.ModuleType("server")
+        mod.PromptServer = types.SimpleNamespace(instance=self.inst)
+        sys.modules["server"] = mod
+        return self.inst
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            sys.modules.pop("server", None)
+        else:
+            sys.modules["server"] = self.saved
+
+
+def load_api(srv):
+    """Load bat_profiler_api.py against ``prof`` and a fake server, and
+    return its handlers by path. It imports the profiler package-relative,
+    so give it a throwaway package whose bat_profiler is the module under
+    test."""
+    pkg = types.ModuleType("batprof_pkg")
+    pkg.__path__ = [PACK]
+    pkg.bat_profiler = prof
+    sys.modules["batprof_pkg"] = pkg
+    sys.modules["batprof_pkg.bat_profiler"] = prof
+    with fake_server_module(srv):
+        spec = importlib.util.spec_from_file_location(
+            "batprof_pkg.bat_profiler_api", os.path.join(PACK, "bat_profiler_api.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return {(r.method, r.path): r.handler for r in srv.routes}
+
+
+def call(handler, query=None, match=None):
+    """Run a GET/POST-without-body handler; returns (status, json)."""
+    import asyncio
+    req = types.SimpleNamespace(query=query or {}, match_info=match or {})
+    res = asyncio.run(handler(req))
+    return res.status, json.loads(res.text)
+
+
+API_SRV = FakeServer()
+API = load_api(API_SRV)
+
+
+def t_state_starts_nothing():
+    """Every page load calls /state, panel open or not. It used to count
+    as a subscription and start the sampler thread for anyone who opened
+    ComfyUI — the docstrings promise a box where nobody profiles has no
+    profiler thread at all."""
+    saved, saved_sub = prof._sampler, prof._last_subscribe
+    prof._sampler, prof._last_subscribe = None, 0.0
+    try:
+        st, body = call(API[("GET", "/bat/profiler/state")], {"client_id": "page-load"})
+        check("/state answers", st == 200 and "config" in body, f"{st} {body}")
+        check("/state does not start the sampler", prof._sampler is None,
+              "opening ComfyUI started a profiler thread")
+        check("/state is not a live-stream subscription", not prof._has_subscriber())
+        st, _ = call(API[("POST", "/bat/profiler/subscribe")])
+        check("/subscribe (an open panel) does start it",
+              st == 200 and prof._sampler is not None and prof._sampler.is_alive())
+        first = prof._sampler
+        first.stop()
+        first.join(5)
+        prof._sampler = None
+        prof.arm("arming-client", True)
+        check("arming starts it too", prof._sampler is not None and prof._sampler.is_alive())
+        prof.arm("arming-client", False)
+    finally:
+        if prof._sampler is not None and prof._sampler is not saved:
+            prof._sampler.stop()
+            prof._sampler.join(5)
+        prof._sampler, prof._last_subscribe = saved, saved_sub
+
+
+t_state_starts_nothing()
+
+# ─────────────────────────────────────────────────────────────────────
 print("\n[5] frontend")
 
 

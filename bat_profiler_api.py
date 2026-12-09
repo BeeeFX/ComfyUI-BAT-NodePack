@@ -42,8 +42,12 @@ if routes is not None:
         """The caller's config, capabilities, and the caller's own run
         summaries — optionally filtered to one workflow so a tab never
         sees another tab's runs. Without a client_id there are no runs:
-        summaries carry workflow paths, which are nobody else's business."""
-        prof.note_subscriber()
+        summaries carry workflow paths, which are nobody else's business.
+
+        Deliberately not a subscription: every page load calls this, panel
+        open or not, and it used to start the sampler thread for anyone
+        who merely opened ComfyUI. Only /subscribe (an open panel) and
+        /arm start it."""
         workflow = request.query.get("workflow") or None
         client_id = request.query.get("client_id") or None
         return web.json_response(prof.state_payload(workflow, client_id))
