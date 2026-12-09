@@ -261,4 +261,4 @@ More detail: [technical notes](docs/technical-notes.md).
 
 Made by [BeeeFX](https://github.com/BeeeFX).
 
-BAT code is [MIT licensed](LICENSE). The bundled SeC stack has separate [third-party attribution and licensing](bat_sec/NOTICE.md); model weights are downloaded separately.
+BAT code is [MIT licensed](LICENSE). The bundled SeC stack has separate [third-party attribution and licensing](bat_sec/NOTICE.md); model weights are downloaded separately. SeC-4B weights: the model card ([OpenIXCLab/SeC-4B](https://huggingface.co/OpenIXCLab/SeC-4B)) declares apache-2.0, and its language model is fine-tuned from Qwen2.5-3B-Instruct, released under the [Qwen Research License](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE); see [bat_sec/NOTICE.md](bat_sec/NOTICE.md#models).

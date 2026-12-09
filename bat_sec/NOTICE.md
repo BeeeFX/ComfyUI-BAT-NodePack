@@ -50,6 +50,15 @@ ComfyUI/models/sams/SeC-4B/                     (sharded HF layout)
 
 Single-file checkpoints: <https://huggingface.co/VeryAladeen/Sec-4B>.
 
+**Weights licences.** Two licences apply to the SeC-4B checkpoint; read both:
+
+- the SeC-4B model card (<https://huggingface.co/OpenIXCLab/SeC-4B>) declares
+  **apache-2.0**;
+- its language model is fine-tuned from **Qwen2.5-3B-Instruct**
+  (`model_config/config.json`, `llm_config._name_or_path`), released under the
+  **Qwen Research License**
+  (<https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE>).
+
 Nothing downloads by default (Dec 2026). With **SeC Advanced Params** →
 `auto_download` on, `bat_sec_runtime.download_default_model` fetches from the
 pinned commit `HF_REVISION` (never `main`) and checks the sha256 listed in
