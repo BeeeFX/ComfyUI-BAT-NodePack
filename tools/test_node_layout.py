@@ -242,6 +242,7 @@ EDITORS = {
     "bat_layered_images.js": ["Bat_LayeredImages"],
     "bat_ref_aligner.js": ["Bat_RefAligner"],
     "bat_points_editor.js": ["Bat_PointsEditor"],
+    "bat_sec_segmenter.js": ["Bat_SecSegmenter"],
     "bat_rescale.js": ["Bat_Rescale"],
     "bat_roto.js": ["Bat_Roto"],
     "bat_show.js": ["Bat_ShowAny", "Bat_ShowTensorShape", "Bat_WanContextCalculator"],
@@ -469,7 +470,9 @@ function __describe(node) {
 
 # Sibling modules whose REAL code an editor's load path runs: Animated Grade's
 # onConfigure calls restoreLegacyLiftMode from bat_grade.js.
-REAL_IMPORTS = {"bat_animated_grade.js": ["bat_grade.js"]}
+REAL_IMPORTS = {"bat_animated_grade.js": ["bat_grade.js"],
+                # chainCallback has to be real, or SeC never sets its node up here.
+                "bat_sec_segmenter.js": ["bat_points_editor/utility.js"]}
 
 
 def editor_context(js_file):

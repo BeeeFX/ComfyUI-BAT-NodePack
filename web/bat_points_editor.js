@@ -14,7 +14,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { PointCanvas } from "./bat_point_canvas.js";
+import { PointCanvas, legacyPicture } from "./bat_point_canvas.js";
 import { addBatDOMWidget, clampNodeSize, setBatWidgetHidden } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import { batTrack, batReplayLastExecution, batNodeCacheKey, batCacheSet } from "./bat_lifecycle.js";
@@ -32,19 +32,6 @@ function writeCache(node, src, w, h) {
     // A convenience only: when the budget or the quota says no, the picture
     // simply comes back with the next run.
     batCacheSet(cacheKey(node), JSON.stringify({ src, w, h }));
-}
-
-/** The picture an old save kept in properties.imgData: {base64, type} (a
- *  pasted or loaded image) or {filename} (a file in ComfyUI's temp folder),
- *  with the plate's size in origWidth / origHeight. Read, never written. */
-export function legacyPicture(imgData, apiURL) {
-    if (!imgData || typeof imgData !== "object") return null;
-    let src = null;
-    if (imgData.base64) src = `data:${imgData.type || "image/png"};base64,${imgData.base64}`;
-    else if (imgData.filename) {
-        src = apiURL(`/view?filename=${encodeURIComponent(imgData.filename)}&type=temp`);
-    }
-    return src ? { src, w: Number(imgData.origWidth) || 0, h: Number(imgData.origHeight) || 0 } : null;
 }
 
 function fileToDataURL(file) {

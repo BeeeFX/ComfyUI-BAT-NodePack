@@ -4,8 +4,8 @@
  * Puts the BAT Points Editor canvas on the Bat_SecSegmenter node and keeps its
  * background plate in sync with `frame_index_select`.
  *
- * The canvas itself is the *same* class the standalone Points Editor uses
- * (imported, not forked) — only the background sourcing differs. Reaching the
+ * The canvas is the one 🦇 Points Editor uses (web/bat_point_canvas.js); only
+ * the background sourcing differs. Reaching the
  * annotation frame without running a multi-minute segmentation takes three
  * strategies, tried best-first:
  *
@@ -32,11 +32,9 @@
  * which always wins until the next successful auto-update.
  *
  * A plate sourced this way lives only in the editor (and a per-node
- * localStorage copy of the annotation frame) — unlike a pasted one it never
- * becomes `properties.imgData`. Two places have to know that: editor_base's
- * "Reset canvas" carries the live image across instead of reloading imgData,
- * and clone() hands the copy the strip + cached plate so duplicating a node
- * doesn't blank its canvas.
+ * localStorage copy of the annotation frame): it is never saved into the
+ * workflow. clone() hands the copy the strip + cached plate so duplicating a
+ * node doesn't blank its canvas.
  *
  * The same upstream resolution also bounds `frame_index_select` — see
  * updateFrameBounds. It indexes the frame batch, and the runtime RAISES on an
@@ -47,9 +45,10 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_points_editor/utility.js";
-import { BaseEditorCanvas } from "./bat_points_editor/editor_base.js";
-import { BatPointsEditor } from "./bat_points_editor/point_editor_canvas.js";
-import { batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay } from "./bat_lifecycle.js";
+import { PointCanvas, legacyPicture } from "./bat_point_canvas.js";
+import { addBatDOMWidget, clampNodeSize, setBatWidgetHidden } from "./bat_node_layout.js";
+import { addBatFullscreen } from "./bat_fullscreen.js";
+import { batNodeCacheKey, batCacheSet, batReplayLastExecution, batPreviewWillReplay, batTrack } from "./bat_lifecycle.js";
 import { namedInputLink } from "./bat_links.js";
 import {
     findPathSource, widgetNum, sourceFrameIndex, sourceBatchLength, fileFrameCount, loadImage,
@@ -144,23 +143,69 @@ function liveStrip(node) {
     return strip;
 }
 
-// ── the editor subclass ─────────────────────────────────────────────────────
+// ── the editor ──────────────────────────────────────────────────────────────
 
-class BatSecPointsEditor extends BatPointsEditor {
-    // Room for the three visible widgets under the canvas (frame_index_select,
-    // auto_unload_model, mask_preview) — not the Points Editor's nine.
-    get editorHeightOffset() { return 180; }
+function fileToDataURL(file) {
+    return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error);
+        fr.readAsDataURL(file);
+    });
+}
 
-    // No free centre click on a fresh node. SAM2 drops a frame's mask prompt
-    // the moment any point lands on it, so an untouched default point silently
-    // replaced a wired input_mask with "whatever is in the middle".
-    get seedDefaultPoint() { return false; }
-
-    // Same kind of placeholder as 🦇 SAM 3.1's: a big empty box said nothing.
-    get emptyHint() {
-        return ["No picture yet",
-                "Run once (or connect a clip) to load it, then Shift+click the object"];
+/**
+ * The point canvas (web/bat_point_canvas.js, shared with 🦇 Points Editor) on
+ * this node. `node.editor` is the canvas; the plate setter and the
+ * strategies above paint onto it. Unlike the Points Editor there is no seed
+ * point: SAM2 drops a frame's mask prompt the moment any point lands on it,
+ * so a default point would silently replace a wired input_mask.
+ */
+function setupSecEditor(node) {
+    const track = batTrack(node);
+    const widgets = {};
+    for (const name of PLUMBING_WIDGETS) {
+        widgets[name] = node.widgets?.find((w) => w.name === name);
+        if (widgets[name]) setBatWidgetHidden(node, widgets[name], true);
     }
+    const usePicture = async (file) => {
+        try { editor.setPicture(await fileToDataURL(file)); }
+        catch (e) { console.warn("[Bat SeC] could not read the image:", e); }
+    };
+    const editor = new PointCanvas({
+        track,
+        widgets,
+        emptyHint: ["No picture yet",
+                    "Run once (or connect a clip) to load it, then Shift+click the object"],
+        onChange: () => node.setDirtyCanvas?.(true, true),
+        onFile: usePicture,
+        menu: [
+            ["Refresh from clip", () => refreshPlate(node, { allowNodePreview: true })],
+            ["Load Image…", () => {
+                const input = document.createElement("input");
+                input.type = "file"; input.accept = "image/*";
+                input.addEventListener("change", () => { if (input.files?.[0]) usePicture(input.files[0]); });
+                input.click();
+            }],
+            ["Clear Image", () => {
+                editor.clearPicture();
+                if (node.properties) delete node.properties.imgData;
+            }],
+        ],
+    });
+    node.editor = editor;
+    node.pasteFile = (file) => {
+        if (!file?.type?.startsWith("image/")) return false;
+        usePicture(file);
+        return true;
+    };
+    // Room for the three visible widgets above it (frame_index_select,
+    // auto_unload_model, mask_preview).
+    const widget = addBatDOMWidget(node, "sec_editor", "sec_editor", editor.root, {
+        minWidth: 460, height: 460, growable: true,
+    });
+    addBatFullscreen(node, widget, editor.root);
+    clampNodeSize(node, 460, 460);
 }
 
 // ── background updating ─────────────────────────────────────────────────────
@@ -168,18 +213,15 @@ class BatSecPointsEditor extends BatPointsEditor {
 /**
  * Install `node.batSecSetPlate(img, realW, realH)`.
  *
- * Goes through handleImageLoad with an explicit coord override so the editor's
- * coord space is the clip's TRUE resolution even when the preview pixels are a
- * downscaled proxy. Clicks then land in real frame space and Python's
- * scale_prompts becomes a no-op. Without the override the coord space would
- * silently become the proxy's size.
+ * Shows the plate with the clip's TRUE resolution as the editor's coordinate
+ * space, even when the preview pixels are a downscaled proxy. Clicks then
+ * land in real frame space and Python's scale_prompts becomes a no-op.
+ * Without the true size the coordinate space would silently become the
+ * proxy's size.
  */
 function installPlateSetter(node) {
     node.batSecSetPlate = (img, realW, realH) => {
-        const editor = node.editor;
-        if (!editor) return;
-        const coord = (realW && realH) ? { width: realW, height: realH } : null;
-        editor.handleImageLoad(img, img, coord);
+        node.editor?.showPicture(img, realW || 0, realH || 0);
     };
 }
 
@@ -446,25 +488,7 @@ app.registerExtension({
         chainCallback(nodeType.prototype, "onNodeCreated", function () {
             const node = this;
 
-            BaseEditorCanvas.setupNode(this, nodeData, {
-                editorClass: BatSecPointsEditor,
-                // These three must match what BatPointsEditor's constructor
-                // passes to initEditorPreamble/initEditor — it hardcodes them.
-                editorKey: "pointsEditor",
-                heightKey: "pointsEditorHeight",
-                className: "bat-points-editor",
-                menuItems: {
-                    "Refresh from clip": { action: () => refreshPlate(node, { allowNodePreview: true }) },
-                    "Load Image": { action: (ed) => ed.openImageFilePicker() },
-                    "Clear Image": { action: (ed) => ed.clearBackgroundImage() },
-                },
-                hiddenWidgets: PLUMBING_WIDGETS,
-                initialSize: [600, 640],
-                extraProperties: [
-                    ["points", node.constructor.type, "string"],
-                    ["neg_points", node.constructor.type, "string"],
-                ],
-            });
+            setupSecEditor(node);
 
             installPlateSetter(node);
 
@@ -492,16 +516,20 @@ app.registerExtension({
                 }, 150);
             });
 
-            // "Reset canvas" clears the picks and, for a node whose plate came
-            // from the clip rather than from a paste, has no imgData to reload.
-            // editor_base carries the live image across when it can; this is
-            // the fallback for when it can't (no plate was showing yet).
-            node.onEditorReset = () => refreshPlate(node);
-
             // Show the last plate this machine saw for this node, so reopening
             // a workflow isn't a grey canvas until the first Run.
             setTimeout(async () => {
-                if (!node.editor || node.properties?.imgData) return;
+                if (!node.editor) return;
+                // A save made before the rewrite may carry a pasted plate in
+                // properties.imgData: show it, and drop it from the node so
+                // the next save no longer carries the picture.
+                const old = legacyPicture(node.properties?.imgData, (p) => api.apiURL(p));
+                if (old) {
+                    node.editor.setPicture(old.src, old.w, old.h, { resize: false });
+                    delete node.properties.imgData;
+                    updateFrameBounds(node);
+                    return;
+                }
                 // A strip replayed from this session's last run beats the
                 // cached plate — this fires after it, so bail rather than
                 // overwrite the live plate with the stale one.
@@ -510,6 +538,12 @@ app.registerExtension({
                 if (!(await applyCachedPlate(node, cached))) refreshPlate(node);
                 updateFrameBounds(node);
             }, 120);
+        });
+
+        // A loaded workflow's points and box reach the canvas once the
+        // widgets hold their saved values.
+        chainCallback(nodeType.prototype, "onConfigure", function () {
+            this.editor?.load();
         });
 
         // Ingest the post-run strip.
