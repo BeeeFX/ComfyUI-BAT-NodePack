@@ -9,14 +9,17 @@
    ]
   ],
   "cropped": {
-   "sha256": "185fb1105bb33a75ed33aef45e37a9c7f3071a5474316015248cd0f962f83841",
+   "at": [
+    2,
+    2
+   ],
+   "is_that_slice": true,
    "shape": [
     1,
     18,
     28,
     4
-   ],
-   "sum": 494.6298
+   ]
   },
   "editor": {
    "bg_h": [
@@ -46,14 +49,17 @@
  "big plate (editor preview downscaled, true size sent)": {
   "bbox": [],
   "cropped": {
-   "sha256": "993cd620e0cbb4fb15c7423d784dfe33770929bc751cb19af0e666890e0b3d1a",
+   "at": [
+    0,
+    0
+   ],
+   "is_that_slice": true,
    "shape": [
     1,
     1152,
     2048,
     3
-   ],
-   "sum": 3420979.75
+   ]
   },
   "editor": {
    "bg_h": [
@@ -90,14 +96,13 @@
    ]
   ],
   "cropped": {
-   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
-   "shape": [
+   "sum": 0.0,
+   "zeros": [
     1,
     48,
     64,
     3
-   ],
-   "sum": 0.0
+   ]
   },
   "mask": {
    "sha256": "d4c1c4fb7fb4981a70ce304fa28d9224d66eba5999b58c83b551792d72381b70",
@@ -114,14 +119,13 @@
  "empty box entries are ignored": {
   "bbox": [],
   "cropped": {
-   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
-   "shape": [
+   "sum": 0.0,
+   "zeros": [
     1,
     48,
     64,
     3
-   ],
-   "sum": 0.0
+   ]
   },
   "mask": {
    "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
@@ -150,14 +154,17 @@
    ]
   ],
   "cropped": {
-   "sha256": "cc858799798d2c4c7540e089be7404157bcf81e9e5574740654564a4ec81d3ba",
+   "at": [
+    8,
+    10
+   ],
+   "is_that_slice": true,
    "shape": [
     1,
     22,
     30,
     3
-   ],
-   "sum": 764.6171
+   ]
   },
   "editor": {
    "bg_h": [
@@ -189,14 +196,17 @@
    ]
   ],
   "cropped": {
-   "sha256": "cc858799798d2c4c7540e089be7404157bcf81e9e5574740654564a4ec81d3ba",
+   "at": [
+    8,
+    10
+   ],
+   "is_that_slice": true,
    "shape": [
     1,
     22,
     30,
     3
-   ],
-   "sum": 764.6171
+   ]
   },
   "editor": {
    "bg_h": [
@@ -226,14 +236,13 @@
  "points + negatives, normalized": {
   "bbox": [],
   "cropped": {
-   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
-   "shape": [
+   "sum": 0.0,
+   "zeros": [
     1,
     48,
     64,
     3
-   ],
-   "sum": 0.0
+   ]
   },
   "mask": {
    "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
@@ -264,14 +273,13 @@
  "points only": {
   "bbox": [],
   "cropped": {
-   "sha256": "1c0273095382988333e2f2b5ae487cea460737ed9be65cbad9c5de537f95bf75",
-   "shape": [
+   "sum": 0.0,
+   "zeros": [
     1,
     48,
     64,
     3
-   ],
-   "sum": 0.0
+   ]
   },
   "mask": {
    "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a",
@@ -310,14 +318,17 @@
    ]
   ],
   "cropped": {
-   "sha256": "5e88a9f16f0dc5354ca25087b45037f96f4d5fffab05003816b0b8a57cafa965",
+   "at": [
+    0,
+    0
+   ],
+   "is_that_slice": true,
    "shape": [
     1,
     16,
     16,
     3
-   ],
-   "sum": 126.5605
+   ]
   },
   "editor": {
    "bg_h": [
