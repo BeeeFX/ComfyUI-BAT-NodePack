@@ -143,6 +143,19 @@ export function fitTransform(cw, ch, W, H, zoom = 1, panX = 0, panY = 0) {
     return { scale, ox: (cw - W * scale) / 2 + panX, oy: (ch - H * scale) / 2 + panY };
 }
 
+/** The picture an old save kept in properties.imgData: {base64, type} (a
+ *  pasted or loaded image) or {filename} (a file in ComfyUI's temp folder),
+ *  with the plate's size in origWidth / origHeight. Read, never written. */
+export function legacyPicture(imgData, apiURL) {
+    if (!imgData || typeof imgData !== "object") return null;
+    let src = null;
+    if (imgData.base64) src = `data:${imgData.type || "image/png"};base64,${imgData.base64}`;
+    else if (imgData.filename) {
+        src = apiURL(`/view?filename=${encodeURIComponent(imgData.filename)}&type=temp`);
+    }
+    return src ? { src, w: Number(imgData.origWidth) || 0, h: Number(imgData.origHeight) || 0 } : null;
+}
+
 // ── the editor ─────────────────────────────────────────────────────────────
 
 const POINT_R = 6;              // handle radius, display px, at handle scale 1
@@ -196,20 +209,25 @@ export class PointCanvas {
 
     /** Show `src` (a data / blob URL). `trueW/H` are the plate's real size
      *  when the picture is a downscaled preview of it. */
-    setPicture(src, trueW, trueH, { resize = true } = {}) {
+    setPicture(src, trueW, trueH, opts = {}) {
         const img = new Image();
-        img.onload = () => {
-            this.img = img;
-            if (resize) {
-                const W = trueW || img.naturalWidth, H = trueH || img.naturalHeight;
-                const before = [this.W, this.H];
-                if (this.w.width && W) this.w.width.value = W;
-                if (this.w.height && H) this.w.height.value = H;
-                if (before[0] !== this.W || before[1] !== this.H) this.opts.onPlateResized?.(...before);
-            }
-            this.render();
-        };
+        img.onload = () => this.showPicture(img, trueW, trueH, opts);
         img.src = src;
+    }
+
+    /** Show an already-loaded image or canvas element (a strip frame, a
+     *  captured video frame). With `resize`, the plate size becomes trueW/H,
+     *  or the element's own size. */
+    showPicture(el, trueW, trueH, { resize = true } = {}) {
+        this.img = el;
+        if (resize) {
+            const W = trueW || el.naturalWidth || el.width, H = trueH || el.naturalHeight || el.height;
+            const before = [this.W, this.H];
+            if (this.w.width && W) this.w.width.value = W;
+            if (this.w.height && H) this.w.height.value = H;
+            if (before[0] !== this.W || before[1] !== this.H) this.opts.onPlateResized?.(...before);
+        }
+        this.render();
     }
 
     clearPicture() { this.img = null; this.render(); }
@@ -368,8 +386,8 @@ export class PointCanvas {
         m.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;z-index:10000;`
             + "background:#222;border:1px solid #444;border-radius:4px;padding:3px 0;"
             + "font:12px sans-serif;color:#ddd;min-width:130px;box-shadow:0 4px 12px rgba(0,0,0,.5);";
-        const items = [["Load Image…", () => this.opts.onLoadImage?.()],
-                       ["Clear Image", () => this.opts.onClearImage?.()]];
+        const items = this.opts.menu || [["Load Image…", () => this.opts.onLoadImage?.()],
+                                         ["Clear Image", () => this.opts.onClearImage?.()]];
         for (const [label, fn] of items) {
             const it = document.createElement("div");
             it.textContent = label;

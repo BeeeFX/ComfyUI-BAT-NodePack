@@ -138,13 +138,7 @@ def main():
           abs(zx["scale"] - 2 * 400 / 1920) < 1e-12, zx)
 
     print("\n4. pictures saved by the old editor (properties.imgData)")
-    import quickjs
-    from _harness import strip_modules
-    src = open(os.path.join(PACK, "web", "bat_points_editor.js"), encoding="utf-8").read()
-    fn = src[src.index("export function legacyPicture"):]
-    fn = fn[:fn.index("\n}\n") + 3]
-    c2 = quickjs.Context()
-    c2.eval(strip_modules(fn))
+    c2 = ctx
     api = "function(p){ return '/api' + p; }"
     got = jcall(c2, f"legacyPicture({{base64: 'QUJD', type: 'image/jpeg', origWidth: 1920, origHeight: 1080}}, {api})")
     check("an embedded picture is read, with the plate's size",
