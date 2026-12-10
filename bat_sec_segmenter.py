@@ -17,9 +17,10 @@ The editor's positive points, negative points AND bbox all feed SeC as prompts
 
 Widget layout note: the seven editor plumbing widgets have to keep their exact
 upstream names — ``points_store``, ``coordinates``, ``neg_coordinates``,
-``bbox_store``, ``bboxes``, ``width``, ``height`` — because
-``web/bat_points_editor/editor_base.js`` looks them up by name. The JS hides
-all of them behind the canvas. See ``web/bat_sec_segmenter.js``.
+``bbox_store``, ``bboxes``, ``width``, ``height`` — because the point canvas
+(``web/bat_point_canvas.js``, shared with 🦇 Points Editor) reads and writes
+them by name, and saved workflows hold them. The JS hides all of them behind
+the canvas. See ``web/bat_sec_segmenter.js``.
 """
 
 import base64

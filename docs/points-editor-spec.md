@@ -1,6 +1,6 @@
 # 🦇 Points Editor: behaviour spec
 
-What the Points Editor does, written from its behaviour so it can be re-implemented from this page alone. The current implementation (`bat_points_editor.py`, `web/bat_points_editor/`) began as a fork of KJNodes' PointsEditor (GPL-3.0). It is being replaced by an implementation written for this pack (MIT), built on BAT's own helpers.
+What the Points Editor does, written from its behaviour so it can be re-implemented from this page alone. Its first implementation (`bat_points_editor.py`, `web/bat_points_editor/`) began as a fork of KJNodes' PointsEditor (GPL-3.0). It was replaced, in four steps, by an implementation written for this pack (MIT) on BAT's own helpers: `bat_points_editor.py`, `web/bat_point_canvas.js`, `web/bat_points_editor.js`, `web/bat_media_helpers.js`. The forked files are gone.
 
 The same canvas serves **🦇 Points Editor**, **🦇 SeC Segmenter** (its prompt editor), and, through a few shared helpers, **🦇 SAM 3.1 Segmenter**.
 
@@ -84,7 +84,9 @@ A canvas over the background picture, scaled to fit the node.
 - Listeners, timers and observers go through `batTrack`.
 - It survives Ctrl+Z and tab switches with its picture (`bat_lifecycle` preview cache and replay), and works in both renderers (Nodes 1.0 / 2.0) and in fullscreen.
 
-## 4. Provenance of the current code
+## 4. Provenance of the replaced code
+
+All of these were rewritten and then deleted (step 4); none of their code is in the pack.
 
 | File | In the June fork (db2bd4a)? | Treated as |
 |---|---|---|
@@ -92,7 +94,7 @@ A canvas over the background picture, scaled to fit the node.
 | `web/bat_points_editor/editor_base.js` | yes (748 lines) | KJNodes-derived: rewritten |
 | `web/bat_points_editor/point_editor_canvas.js` | yes (387 lines) | KJNodes-derived: rewritten |
 | `web/bat_points_editor/utility.js` | yes (180 lines): `makeUUID`, `chainCallback`, `addMiddleClickPan`, `resolveSourcePreview`, `watchImageInputs`, `captureVideoFrame`, `rectHitTest`, `cursorForBboxMode` | KJNodes-derived: rewritten. Git can't tell which of these BAT wrote at fork time, so all of them are treated as derived. |
-| `utility.js` `isVueNodesMode`, `nodeOutputImages` | added later by BAT | BAT's own; may move as they are |
+| `utility.js` `isVueNodesMode`, `nodeOutputImages` | added later by BAT | BAT's own, no longer needed |
 
 The rewrite builds on BAT's own pieces instead: `addBatDOMWidget` (`bat_node_layout.js`), `batTrack` and the preview cache (`bat_lifecycle.js`), `attachZoomControl` (`bat_zoom_control.js`), `bat_links.js`, `bat_paste_guard.js`. Nothing is copied from the fork or from KJNodes.
 

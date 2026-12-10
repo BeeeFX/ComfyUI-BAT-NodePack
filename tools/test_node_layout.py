@@ -472,7 +472,7 @@ function __describe(node) {
 # onConfigure calls restoreLegacyLiftMode from bat_grade.js.
 REAL_IMPORTS = {"bat_animated_grade.js": ["bat_grade.js"],
                 # chainCallback has to be real, or SeC never sets its node up here.
-                "bat_sec_segmenter.js": ["bat_points_editor/utility.js"]}
+                "bat_sec_segmenter.js": ["bat_media_helpers.js"]}
 
 
 def editor_context(js_file):

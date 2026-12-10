@@ -44,7 +44,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_points_editor/utility.js";
+import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_media_helpers.js";
 import { PointCanvas, legacyPicture } from "./bat_point_canvas.js";
 import { addBatDOMWidget, clampNodeSize, setBatWidgetHidden } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
