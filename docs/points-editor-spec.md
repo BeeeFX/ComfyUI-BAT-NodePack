@@ -22,7 +22,7 @@ Node key `Bat_PointsEditor`, and these widgets, in this order, with these values
 
 - Points and box corners are in **plate pixels** (the `width` × `height` space), never in preview or display pixels.
 - 🦇 SeC Segmenter stores its prompts in widgets of the same names and formats.
-- **Background image.** Old saves may carry `node.properties.imgData`, the plate as a data URL. It must still be read when present. New saves must not write it (decision D2): the picture comes from the preview cache or the next run.
+- **Background image.** Old saves may carry `node.properties.imgData`, an object holding the plate: `{base64, type}` (a pasted or loaded image) or `{filename}` (a file in ComfyUI's temp folder), with its size in `origWidth` / `origHeight`. It must still be read when present. New saves must not write it (decision D2): the picture comes from the preview cache or the next run.
 
 ## 2. Outputs (Python)
 
