@@ -91,6 +91,18 @@ def digest(t):
             "sum": round(float(t.sum()), 4)}
 
 
+def crop_record(crop, bg):
+    """Where the crop sits in the plate, not a hash of its floats: the plate is
+    built with float maths whose last bit can differ between CPUs (CI vs here),
+    while the node's behaviour is exactly "this slice of the input"."""
+    if bg is None:
+        return {"zeros": list(crop.shape), "sum": round(float(crop.sum()), 4)}
+    hit = (bg[0] == crop[0, 0, 0]).all(dim=-1).nonzero()
+    y, x = (int(hit[0][0]), int(hit[0][1])) if len(hit) else (-1, -1)
+    exact = bool(len(hit)) and torch.equal(crop, bg[:, y:y + crop.shape[1], x:x + crop.shape[2], :])
+    return {"shape": list(crop.shape), "at": [y, x], "is_that_slice": exact}
+
+
 def run_case(Node, kw, size):
     kw = dict(kw)
     kw.setdefault("normalize", False)
@@ -107,7 +119,7 @@ def run_case(Node, kw, size):
         out = out["result"]
     pos, neg, bbox, mask, crop = out
     rec = {"positive": json.loads(pos), "negative": json.loads(neg),
-           "bbox": [list(b) for b in bbox], "mask": digest(mask), "cropped": digest(crop)}
+           "bbox": [list(b) for b in bbox], "mask": digest(mask), "cropped": crop_record(crop, bg)}
     if ui is not None:
         # The payload is a sidecar token; the plate size the editor works in is
         # what matters (the JPEG bytes can differ between Pillow versions).
