@@ -37,7 +37,7 @@ import { api } from "../../scripts/api.js";
 import { addBatDOMWidget, refreshBatLayout } from "./bat_node_layout.js";
 import { addBatFullscreen } from "./bat_fullscreen.js";
 import { makeFrameTimeline } from "./bat_scrub.js";
-import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_points_editor/utility.js";
+import { chainCallback, resolveSourcePreview, captureVideoFrame } from "./bat_media_helpers.js";
 import {
     batTrack, registerCleanup, isNodeAlive, batNodeCacheKey, batCacheSet,
     batReplayLastExecution, batPreviewWillReplay,
